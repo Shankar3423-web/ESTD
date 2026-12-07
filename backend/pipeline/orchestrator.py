@@ -126,7 +126,7 @@ class PipelineOrchestrator:
             "step5": StepDetail(step_number=5, name="PostgreSQL Knowledge Base Persistence", status=StepStatus.PENDING),
             "step6": StepDetail(step_number=6, name="MCP Access Layer Verification", status=StepStatus.PENDING),
             "step7": StepDetail(step_number=7, name="Gemini AI Fact-Grounded Synthesis", status=StepStatus.PENDING),
-            "step8": StepDetail(step_number=8, name="Google Docs & Google Drive Output", status=StepStatus.PENDING),
+            "step8": StepDetail(step_number=8, name="Backblaze B2 Cloud Backup", status=StepStatus.PENDING),
         }
 
         sources = {
@@ -180,22 +180,28 @@ class PipelineOrchestrator:
             source_service = SourceCollectionService()
             all_collected_items: List[NewsItem] = []
 
-            # 1. GNews (Distribute across categories including Business & Finance within API rate limits)
+            # 1. GNews (Distribute across categories including Business & Finance with 1-RPS spacing)
             try:
                 gnews_cats = [c for i, c in enumerate(categories) if i in (0, 1, 4)] if len(categories) >= 5 else categories[:3]
-                for cat in gnews_cats:
-                    resp = await source_service.collect_from_gnews(category=cat, limit=2)
-                    all_collected_items.extend(resp.items)
-                job.sources["gnews"].status = "CONNECTED"
-                job.sources["gnews"].count = len([i for i in all_collected_items if i.source_type == "gnews"])
+                for idx, cat in enumerate(gnews_cats):
+                    if idx > 0:
+                        await asyncio.sleep(1.2)
+                    try:
+                        resp = await source_service.collect_from_gnews(category=cat, limit=2)
+                        all_collected_items.extend(resp.items)
+                    except Exception as cat_exc:
+                        logger.warning(f"GNews collection notice for '{cat}': {cat_exc}")
+                gnews_items = [i for i in all_collected_items if i.source_type == "gnews"]
+                job.sources["gnews"].status = "CONNECTED" if gnews_items else "WARNING"
+                job.sources["gnews"].count = len(gnews_items)
             except Exception as exc:
                 logger.warning(f"GNews collection notice: {exc}")
                 job.sources["gnews"].status = "WARNING"
                 job.sources["gnews"].error = str(exc)[:150]
 
-            # 2. NewsData.io (Distribute across categories including Business & Finance within API rate limits)
+            # 2. NewsData.io (Cover all canonical categories including Sports within API limits)
             try:
-                newsdata_cats = [c for i, c in enumerate(categories) if i in (2, 3, 4)] if len(categories) >= 5 else categories[2:]
+                newsdata_cats = categories
                 for cat in newsdata_cats:
                     resp = await source_service.collect_from_newsdata(category=cat, limit=2)
                     all_collected_items.extend(resp.items)
@@ -345,12 +351,14 @@ class PipelineOrchestrator:
 
             knowledge_service = KnowledgeSourceService()
             persisted_article_ids: List[int] = []
+            persisted_by_cat: Dict[str, List[int]] = {c: [] for c in categories}
 
             for result in unique_check_results:
                 try:
                     with get_db_session() as session:
                         persisted = knowledge_service.persist_from_step4(result, session=session)
                         persisted_article_ids.append(persisted.id)
+                        persisted_by_cat.setdefault(persisted.category, []).append(persisted.id)
                         job.metrics.stored_in_postgres += 1
                 except ArticleDuplicateError:
                     job.metrics.duplicates_removed += 1
@@ -381,10 +389,14 @@ class PipelineOrchestrator:
             step6.details = f"MCP layer operational. Discovered {len(eligible_mcp_articles)} eligible articles via MCP."
             logger.info(f"Step 6 Complete: MCP queried {len(eligible_mcp_articles)} eligible articles.")
 
-            # Determine articles to generate: prefer newly persisted, otherwise eligible knowledge source articles
+            # Determine articles to generate: interleave across categories so every category gets Step 7 coverage
             articles_to_generate_ids: List[int] = []
             if persisted_article_ids:
-                articles_to_generate_ids.extend(persisted_article_ids)
+                max_cat_len = max((len(ids) for ids in persisted_by_cat.values()), default=0)
+                for idx in range(max_cat_len):
+                    for cat_ids in persisted_by_cat.values():
+                        if idx < len(cat_ids):
+                            articles_to_generate_ids.append(cat_ids[idx])
             else:
                 # If no new articles were persisted (e.g. repeated run), pick eligible articles without Docs
                 with get_db_session() as session:
@@ -415,7 +427,7 @@ class PipelineOrchestrator:
             generated_news_map = {}
             for idx, art_id in enumerate(articles_to_generate_ids):
                 if idx > 0:
-                    time.sleep(2.5)  # Gentle pacing between article generations to stay within RPM limits
+                    time.sleep(3.5)  # Gentle pacing between article generations to stay within Gemini/Groq TPM limits
                 try:
                     req = ArticleGenerationRequest(article_id=art_id)
                     gen_response = mcp_gen_service.generate_from_mcp_article(req)
@@ -473,19 +485,27 @@ class PipelineOrchestrator:
             logger.info(f"Step 7 Complete: {len(generated_news_map)} articles generated.")
 
             # =========================================================================
-            # STEP 8: Google Docs Creation in Google Drive Category Folders (Optional)
+            # STEP 8: Backblaze B2 Cloud Storage (Nightly Digest Archive)
             # =========================================================================
-            job.current_step = "GOOGLE_DOCS"
+            job.current_step = "BACKBLAZE_BACKUP"
             job.progress = 94
             step8 = job.steps["step8"]
             step8.started_at = datetime.now(timezone.utc)
 
             settings = get_settings()
-            if not settings.enable_gdrive_export:
+            if settings.enable_backblaze_backup and settings.has_backblaze_credentials():
+                step8.status = StepStatus.COMPLETED
+                step8.completed_at = datetime.now(timezone.utc)
+                step8.details = (
+                    f"Backblaze B2 Nightly Digest backup active (bucket '{settings.b2_bucket_name}', "
+                    f"scheduled at {settings.daily_digest_time} IST)."
+                )
+                logger.info(step8.details)
+            elif not settings.enable_gdrive_export:
                 step8.status = StepStatus.SKIPPED
                 step8.completed_at = datetime.now(timezone.utc)
-                step8.details = "Google Docs export decoupled (ENABLE_GDRIVE_EXPORT=false in settings)."
-                logger.info("Step 8 Skipped: Google Drive export is disabled.")
+                step8.details = "Cloud backup export disabled (ENABLE_BACKBLAZE_BACKUP=false)."
+                logger.info("Step 8 Skipped: Cloud backup export is disabled.")
             else:
                 step8.status = StepStatus.RUNNING
                 step8_orchestrator = Step8Orchestrator()
@@ -521,6 +541,13 @@ class PipelineOrchestrator:
                 RadarService().refresh_weekly_radar(force=True)
             except Exception as radar_exc:
                 logger.warning(f"Weekly Radar refresh notice after pipeline run: {radar_exc}")
+
+            # Clear dashboard caches so newly ingested articles appear immediately
+            try:
+                from backend.pipeline.router import clear_dashboard_cache
+                clear_dashboard_cache()
+            except Exception:
+                pass
 
             # =========================================================================
             # FINALIZE JOB

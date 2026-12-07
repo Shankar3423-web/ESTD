@@ -158,7 +158,8 @@ class GeminiClient:
                         f"Gemini rate/quota limit encountered on attempt {attempt}: {raw_msg}"
                     )
                     last_error = GeminiRateLimitError(raw_msg)
-                    if attempt <= max_retries and status_code != 402:
+                    is_daily_quota = "perday" in raw_msg.lower() or "free_tier_requests" in raw_msg.lower()
+                    if attempt <= max_retries and status_code != 402 and not is_daily_quota:
                         backoff = 2.0 ** attempt
                         time.sleep(backoff)
                         continue

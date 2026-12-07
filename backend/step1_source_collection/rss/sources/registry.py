@@ -128,7 +128,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Celebrities & Pop Culture",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="filmibeat_hindi",
@@ -279,7 +279,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Artificial Intelligence",
         language="en",
         region="US",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="marktechpost_ai",
@@ -537,7 +537,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         publisher="ScienceDaily",
         feed_url="https://www.sciencedaily.com/rss/all.xml",
         category=ESTDCategory.DEVELOPMENTS.value,
-        subcategory="Science & Fundamental Discovery",
+        subcategory="Science & Research Discoveries",
         language="en",
         region="US",
         enabled=True,
@@ -733,7 +733,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Financial Markets & Banking",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="livemint_markets",
@@ -755,7 +755,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Financial Markets & Banking",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="marketwatch_news",
@@ -821,7 +821,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Corporate Strategy & Earnings",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="livemint_companies",
@@ -854,7 +854,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Personal Finance & Wealth Management",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="livemint_money",
@@ -876,7 +876,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Economy & Macroeconomics",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="bbc_business",
@@ -909,7 +909,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Trade, Supply Chain & Industry",
         language="en",
         region="IN",
-        enabled=True,
+        enabled=False,
     ),
     RSSSource(
         source_id="the_hindu_business",

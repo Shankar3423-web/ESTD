@@ -163,7 +163,6 @@ class NewsArticle(Base):
         Index("ix_news_articles_cat_pub", "category", "published_at"),
         Index("ix_news_articles_cat_subcat", "category", "subcategory"),
         Index("ix_news_articles_source_pub", "source_name", "published_at"),
-        Index("ix_news_articles_created_at", "created_at"),
     )
 
     def __repr__(self) -> str:

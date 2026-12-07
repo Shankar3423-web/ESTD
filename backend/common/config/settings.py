@@ -35,15 +35,32 @@ class Settings(BaseSettings):
 
     # Pipeline Feature Toggles
     enable_gdrive_export: bool = Field(default=False, alias="ENABLE_GDRIVE_EXPORT")
+    enable_backblaze_backup: bool = Field(default=False, alias="ENABLE_BACKBLAZE_BACKUP")
     enable_scheduler: bool = Field(default=False, alias="ENABLE_SCHEDULER")
     scheduler_interval_hours: int = Field(default=2, alias="SCHEDULER_INTERVAL_HOURS")
     scheduler_articles_per_category: int = Field(default=3, alias="SCHEDULER_ARTICLES_PER_CATEGORY")
+
+    # Backblaze B2 Cloud Storage Configuration (Replaces Google Drive)
+    b2_key_id: Optional[SecretStr] = Field(default=None, alias="B2_KEY_ID")
+    b2_application_key: Optional[SecretStr] = Field(default=None, alias="B2_APPLICATION_KEY")
+    b2_bucket_name: Optional[str] = Field(default=None, alias="B2_BUCKET_NAME")
+    b2_endpoint_url: Optional[str] = Field(default=None, alias="B2_ENDPOINT_URL")
+    b2_region: Optional[str] = Field(default=None, alias="B2_REGION")
+    b2_prefix: str = Field(default="estd/daily-digests", alias="B2_PREFIX")
+    b2_file_format: str = Field(default="md", alias="B2_FILE_FORMAT")
 
     # Plan C Daily Category Digest Toggles
     enable_daily_digest: bool = Field(default=True, alias="ENABLE_DAILY_DIGEST")
     daily_digest_time: str = Field(default="23:59", alias="DAILY_DIGEST_TIME")
 
-    @field_validator("enable_scheduler", "enable_docs", "enable_gdrive_export", "enable_daily_digest", mode="before")
+    @field_validator(
+        "enable_scheduler",
+        "enable_docs",
+        "enable_gdrive_export",
+        "enable_backblaze_backup",
+        "enable_daily_digest",
+        mode="before",
+    )
     @classmethod
     def parse_bool_env(cls, v):
         """Parse boolean env variables supporting true/false/on/off/1/0/enabled/disabled."""
@@ -128,6 +145,29 @@ class Settings(BaseSettings):
         if self.admin_api_key and self.admin_api_key.get_secret_value().strip():
             return self.admin_api_key.get_secret_value().strip()
         return "estd-secure-admin-key-2026"
+
+    def has_backblaze_credentials(self) -> bool:
+        """Return True if Backblaze B2 key ID, application key, and bucket are configured."""
+        return bool(
+            self.b2_key_id
+            and self.b2_key_id.get_secret_value().strip()
+            and self.b2_application_key
+            and self.b2_application_key.get_secret_value().strip()
+            and self.b2_bucket_name
+            and self.b2_bucket_name.strip()
+        )
+
+    def get_b2_key_id(self) -> str:
+        """Return unmasked Backblaze B2 Key ID or raise ConfigurationError."""
+        if not self.b2_key_id or not self.b2_key_id.get_secret_value().strip():
+            raise ConfigurationError("B2_KEY_ID is not configured in backend/.env")
+        return self.b2_key_id.get_secret_value().strip()
+
+    def get_b2_application_key(self) -> str:
+        """Return unmasked Backblaze B2 Application Key or raise ConfigurationError."""
+        if not self.b2_application_key or not self.b2_application_key.get_secret_value().strip():
+            raise ConfigurationError("B2_APPLICATION_KEY is not configured in backend/.env")
+        return self.b2_application_key.get_secret_value().strip()
 
 
 @lru_cache()

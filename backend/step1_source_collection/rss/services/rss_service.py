@@ -1,7 +1,8 @@
 """RSS Collection Service for ESTD Step 1 Source Collection."""
 import asyncio
+from collections import deque
 import time
-from typing import Dict, List, Optional, Set
+from typing import Deque, Dict, List, Optional, Set, Tuple
 import httpx
 
 from backend.common.config.settings import Settings, get_settings
@@ -137,6 +138,48 @@ class RSSCollectionService:
             log_rss_fetch_error(source.source_name, source.category, str(err))
             raise
 
+    @staticmethod
+    def _interleave_by_subcategory_and_source(
+        per_source_results: List[Tuple[RSSSource, List[NewsItem]]],
+        limit: int,
+    ) -> List[NewsItem]:
+        """Distribute RSS items round-robin across subcategories and feeds within each subcategory."""
+        subcat_queues: Dict[str, Deque[Deque[NewsItem]]] = {}
+        for source, items in per_source_results:
+            if not items:
+                continue
+            subcat_key = source.subcategory or source.source_id
+            if subcat_key not in subcat_queues:
+                subcat_queues[subcat_key] = deque()
+            subcat_queues[subcat_key].append(deque(items))
+
+        active_subcats: Deque[Deque[Deque[NewsItem]]] = deque(subcat_queues.values())
+        interleaved: List[NewsItem] = []
+        seen_urls: Set[str] = set()
+
+        while active_subcats:
+            if limit and limit > 0 and len(interleaved) >= limit:
+                break
+            source_rotation = active_subcats.popleft()
+            while source_rotation:
+                item_q = source_rotation.popleft()
+                picked = None
+                while item_q:
+                    candidate = item_q.popleft()
+                    if candidate.url not in seen_urls:
+                        picked = candidate
+                        break
+                if picked is not None:
+                    seen_urls.add(picked.url)
+                    interleaved.append(picked)
+                    if item_q:
+                        source_rotation.append(item_q)
+                    break
+            if source_rotation:
+                active_subcats.append(source_rotation)
+
+        return interleaved
+
     async def collect_by_category(
         self,
         category: str,
@@ -146,13 +189,10 @@ class RSSCollectionService:
         """Collect news from all enabled RSS sources in a category.
 
         Fault-tolerant: If one source fails, other sources continue processing.
-        Deduplicates across sources by canonical URL.
+        Interleaves items round-robin across subcategories and feeds, deduplicating by URL.
         """
         normalized_cat = self._normalize_category(category)
         sources = self.registry.get_sources_by_category(normalized_cat, enabled_only=True)
-
-        all_items: List[NewsItem] = []
-        seen_urls: Set[str] = set()
 
         # Reusable client if not provided
         should_close = False
@@ -160,25 +200,25 @@ class RSSCollectionService:
             client = httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=True)
             should_close = True
 
-        try:
-            for source in sources:
+        semaphore = asyncio.Semaphore(6)
+
+        async def _fetch_source(source: RSSSource) -> Tuple[RSSSource, List[NewsItem]]:
+            async with semaphore:
                 try:
-                    items = await self.collect_from_source(source, limit=limit, client=client)
-                    for item in items:
-                        if item.url not in seen_urls:
-                            seen_urls.add(item.url)
-                            all_items.append(item)
+                    # Fetch a small bounded slice per source so round-robin stays fast and balanced
+                    per_source_limit = max(3, limit) if (limit and limit > 0) else None
+                    items = await self.collect_from_source(source, limit=per_source_limit, client=client)
+                    return source, items
                 except Exception as source_err:
-                    # Log failure and continue with other sources in the category
                     logger.warning(
                         f"[RSS] Skipping failed feed source '{source.source_id}' "
                         f"in category '{normalized_cat}': {source_err}"
                     )
-                    continue
+                    return source, []
 
-            # Respect final requested limit
-            if limit and limit > 0:
-                all_items = all_items[:limit]
+        try:
+            per_source_results = await asyncio.gather(*(_fetch_source(s) for s in sources))
+            all_items = self._interleave_by_subcategory_and_source(list(per_source_results), limit=limit)
 
             return CollectionResponse(
                 provider=NewsProvider.RSS.value,

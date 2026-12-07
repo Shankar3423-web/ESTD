@@ -1,6 +1,6 @@
 """SQLAlchemy model for tracking story likes per article and client."""
 from datetime import datetime, timezone
-from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from backend.database.connection.session import Base
 
 
@@ -24,8 +24,6 @@ class ArticleLike(Base):
 
     __table_args__ = (
         UniqueConstraint("article_id", "client_id", name="uq_article_client_like"),
-        Index("ix_article_likes_article_id", "article_id"),
-        Index("ix_article_likes_client_id", "client_id"),
     )
 
     def __repr__(self) -> str:

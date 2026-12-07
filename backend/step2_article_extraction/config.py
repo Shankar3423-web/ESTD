@@ -21,7 +21,7 @@ class ExtractionConfig(BaseSettings):
         description="Maximum HTTP redirects to follow.",
     )
     user_agent: str = Field(
-        default="ESTD-ArticleExtractor/1.0 (Mozilla/5.0 compatible; +https://estd.ai/bot)",
+        default="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         alias="EXTRACTION_USER_AGENT",
         description="User-Agent header sent during article web page retrieval.",
     )

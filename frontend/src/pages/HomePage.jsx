@@ -44,6 +44,7 @@ export default function HomePage({
   const [activeFollowingCategory, setActiveFollowingCategory] = useState('All');
 
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [refreshTick, setRefreshTick] = useState(0);
   
   // Instant load: initialize from localStorage cache if available so first paint is 0ms
   const [stories, setStories] = useState(getInitialFeedCache);
@@ -167,7 +168,7 @@ export default function HomePage({
     return () => {
       isMounted = false;
     };
-  }, [selectedCategory]);
+  }, [selectedCategory, refreshTick]);
 
   const handleOpenVideoModal = (story, videoIndex = 0) => {
     setModalStory(story);
@@ -191,7 +192,17 @@ export default function HomePage({
         <ErrorState
           title="Could Not Connect to ESTD Backend"
           error={error}
-          onRetry={() => setSelectedCategory((c) => c)}
+          onRetry={() => setRefreshTick((t) => t + 1)}
+        />
+      )}
+
+      {/* Empty State when no stories exist yet in the feed */}
+      {!loading && !error && feedMode === 'latest' && stories.length === 0 && (
+        <EmptyState
+          title="No Stories Available Yet"
+          description="The knowledge base currently has no published articles yet. Wait for the scheduled news sync or run the ingestion pipeline, then refresh."
+          actionLabel="Refresh Feed"
+          onAction={() => setRefreshTick((t) => t + 1)}
         />
       )}
 

@@ -31,11 +31,17 @@ class DigestGenerateRequest(BaseModel):
     )
     dry_run: bool = Field(
         default=False,
-        description="If True, compiles and validates document preview without creating Google Docs in Drive",
+        description="If True, compiles and validates document preview without uploading to Backblaze B2",
     )
     force: bool = Field(
         default=False,
-        description="If True, forces regeneration even if a completed digest doc already exists for the day",
+        description="If True, forces regeneration even if a completed digest file already exists for the day",
+    )
+    max_articles: int = Field(
+        default=50,
+        ge=1,
+        le=200,
+        description="Maximum number of articles per category to include in the digest",
     )
 
 
@@ -65,17 +71,11 @@ class DigestListResponse(BaseModel):
 @router.post(
     "/generate",
     status_code=status.HTTP_200_OK,
-    summary="Compile and upload daily category digests to Google Drive",
+    summary="Compile and upload daily category digests to Backblaze B2",
     dependencies=[Depends(verify_admin_api_key)],
 )
 def generate_daily_digest(payload: Optional[DigestGenerateRequest] = None):
-    """Generate daily digests for today or a specific date.
-    
-    - Aggregates all approved stories from PostgreSQL for each category.
-    - Compiles a unified editorial document (highlights, TOC, full stories with slugs and links).
-    - If dry_run=False: Creates exactly 1 Google Doc per category in Google Drive.
-    - If dry_run=True: Returns character counts, story counts, and formatted preview.
-    """
+    """Generate daily digests for today or a specific date and upload them to Backblaze B2."""
     req = payload or DigestGenerateRequest()
     parsed_date: Optional[date] = None
     if req.target_date:
@@ -92,8 +92,45 @@ def generate_daily_digest(payload: Optional[DigestGenerateRequest] = None):
         categories=req.categories,
         dry_run=req.dry_run,
         force=req.force,
+        max_articles=req.max_articles,
     )
     return result
+
+
+@router.get(
+    "/files",
+    status_code=status.HTTP_200_OK,
+    summary="List uploaded daily digest files stored in Backblaze B2",
+)
+def list_backblaze_digest_files(
+    prefix: Optional[str] = Query(default=None, description="Optional Backblaze key prefix"),
+    limit: int = Query(default=100, ge=1, le=500),
+):
+    """Inspect files currently stored in the configured Backblaze B2 backup bucket."""
+    from backend.common.config.settings import get_settings
+    settings = get_settings()
+    if not settings.enable_backblaze_backup or not settings.has_backblaze_credentials():
+        return {"storage_provider": "backblaze_b2", "enabled": False, "files": []}
+
+    effective_prefix = prefix if prefix is not None else settings.b2_prefix
+    files = digest_service.storage_service.list_files(prefix=effective_prefix, max_file_count=limit)
+    return {
+        "storage_provider": "backblaze_b2",
+        "enabled": True,
+        "bucket": settings.b2_bucket_name,
+        "prefix": effective_prefix,
+        "total": len(files),
+        "files": [
+            {
+                "file_id": f.get("fileId"),
+                "file_name": f.get("fileName"),
+                "size_bytes": f.get("contentLength"),
+                "content_type": f.get("contentType"),
+                "upload_timestamp": f.get("uploadTimestamp"),
+            }
+            for f in files
+        ],
+    }
 
 
 @router.get(

@@ -176,3 +176,61 @@ async def test_collect_by_category_respects_limit(sample_rss_source, sample_rss_
     response = await service.collect_by_category("Technology", limit=1, client=client)
     assert response.count == 1
     assert len(response.items) == 1
+
+
+@pytest.mark.asyncio
+async def test_collect_by_category_round_robin_across_subcategories():
+    """Verify RSS collection distributes items evenly across subcategories and feeds."""
+    sources = [
+        RSSSource(
+            source_id="bbc_sport",
+            source_name="BBC Sport",
+            publisher="BBC",
+            feed_url="https://bbc.example.com/rss",
+            category="Sports",
+            subcategory="Football",
+            enabled=True,
+        ),
+        RSSSource(
+            source_id="hindu_sport",
+            source_name="The Hindu Sport",
+            publisher="THG",
+            feed_url="https://hindu.example.com/rss",
+            category="Sports",
+            subcategory="Cricket",
+            enabled=True,
+        ),
+        RSSSource(
+            source_id="autosport",
+            source_name="Autosport",
+            publisher="Motorsport",
+            feed_url="https://autosport.example.com/rss",
+            category="Sports",
+            subcategory="Motorsport",
+            enabled=True,
+        ),
+    ]
+
+    def _make_xml(prefix: str) -> bytes:
+        items_xml = "\n".join(
+            f"<item><title>{prefix} {i}</title><link>https://{prefix.lower()}.com/{i}</link></item>"
+            for i in range(1, 6)
+        )
+        return f'<?xml version="1.0"?><rss version="2.0"><channel>{items_xml}</channel></rss>'.encode("utf-8")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "bbc" in url:
+            return httpx.Response(200, content=_make_xml("BBC"))
+        if "hindu" in url:
+            return httpx.Response(200, content=_make_xml("Hindu"))
+        return httpx.Response(200, content=_make_xml("Autosport"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    registry = RSSSourceRegistry(initial_sources=sources)
+    service = RSSCollectionService(registry=registry)
+
+    response = await service.collect_by_category("Sports", limit=6, client=client)
+    assert len(response.items) == 6
+    subcats = [item.subcategory for item in response.items]
+    assert subcats == ["Football", "Cricket", "Motorsport", "Football", "Cricket", "Motorsport"]

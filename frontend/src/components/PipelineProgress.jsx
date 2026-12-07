@@ -15,7 +15,7 @@ const STEP_DEFINITIONS = [
   { key: 'step5', number: 5, name: 'PostgreSQL', desc: 'Knowledge Base' },
   { key: 'step6', number: 6, name: 'MCP Access Layer', desc: 'DB Query Tool' },
   { key: 'step7', number: 7, name: 'Gemini AI', desc: 'Fact-grounded synthesis' },
-  { key: 'step8', number: 8, name: 'Google Docs', desc: 'Drive category folders' },
+  { key: 'step8', number: 8, name: 'Backblaze B2', desc: 'Nightly category backups' },
 ];
 
 export default function PipelineProgress({ steps = {}, progress = 0, currentStep = '' }) {

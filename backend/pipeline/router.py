@@ -8,9 +8,11 @@ from sqlalchemy.orm import Session
 
 from backend.common.auth.security import verify_admin_api_key
 from backend.common.config.settings import get_settings
+from backend.common.constants.categories import VALID_CATEGORIES
 from backend.common.logging.logger import logger
 from backend.database.connection.session import get_db
 from backend.database.models.category import Category
+from backend.database.models.daily_digest_record import DailyDigestRecord, DigestStatus
 from backend.database.models.google_document_record import DocumentStatus, GoogleDocumentRecord
 from backend.database.models.news_article import NewsArticle
 from backend.database.models.article_like import ArticleLike
@@ -360,22 +362,28 @@ def list_dashboard_articles(
     now = time.time()
     clean_search = (search or "").strip()
 
-    # Fast unified cache path for standard feed & category queries (eliminates per-limit DB queries)
-    if not include_content and not clean_search:
+    # Balanced unified feed cache ONLY when requesting unfiltered Home feed (no category/subcategory/search)
+    if not include_content and not clean_search and (not category or category == "All") and (not subcategory or subcategory == "All"):
         if (now - _UNIFIED_FEED_CACHE["timestamp"] < _DASHBOARD_CACHE_TTL) and _UNIFIED_FEED_CACHE["items"]:
             pool = _UNIFIED_FEED_CACHE["items"]
         else:
-            pool = _query_lightweight_card_items(session, limit=200)
+            # Fetch balanced per-category slices and round-robin interleave so every category stays visible
+            per_cat_limit = 40
+            per_cat_lists = [
+                _query_lightweight_card_items(session, category=cat, limit=per_cat_limit)
+                for cat in VALID_CATEGORIES
+            ]
+            balanced_pool: List[ArticleCardItem] = []
+            max_len = max((len(lst) for lst in per_cat_lists), default=0)
+            for idx in range(max_len):
+                for lst in per_cat_lists:
+                    if idx < len(lst):
+                        balanced_pool.append(lst[idx])
+            pool = balanced_pool
             _UNIFIED_FEED_CACHE["timestamp"] = now
             _UNIFIED_FEED_CACHE["items"] = pool
 
-        filtered = pool
-        if category and category != "All":
-            filtered = [item for item in filtered if item.category == category]
-        if subcategory and subcategory != "All":
-            filtered = [item for item in filtered if item.subcategory == subcategory]
-
-        sliced = filtered[:limit]
+        sliced = pool[:limit]
         return ArticleListDashboardResponse(total=len(sliced), items=sliced)
 
     cache_key = f"{category or 'All'}:{subcategory or 'All'}:{clean_search.lower()}:{limit}:{include_content}"
@@ -551,7 +559,7 @@ def get_system_overview(response: Response, session: Session = Depends(get_db)):
     mcp_data = {
         "status": "OPERATIONAL",
         "knowledge_source": "PostgreSQL",
-        "tools": ["query_knowledge_source", "search_gdrive"],
+        "tools": ["query_knowledge_source"],
         "description": "Controlled MCP bridge providing secure, read-only DB access to Gemini AI.",
     }
 
@@ -586,32 +594,46 @@ def get_system_overview(response: Response, session: Session = Depends(get_db)):
         "failed": failed_count,
     }
 
-    # 4. Google Drive & Docs Output (Decoupled & Optional)
+    # 4. Backblaze B2 Cloud Backup (Replaces Google Drive)
     settings = get_settings()
-    docs_created = (
-        session.query(GoogleDocumentRecord)
-        .filter(GoogleDocumentRecord.status == DocumentStatus.CREATED.value)
-        .count()
-    )
-    docs_failed = (
-        session.query(GoogleDocumentRecord)
-        .filter(GoogleDocumentRecord.status == DocumentStatus.FAILED.value)
-        .count()
-    )
-
-    drive_data = {
-        "status": "CONNECTED" if settings.enable_gdrive_export else "DECOUPLED_OPTIONAL",
-        "root_folder": "ESTD CONTENT",
-        "categories": [
-            "Tech",
-            "Entertainment",
-            "Business & Finance",
-            "Developments",
-            "Sports",
-        ],
-        "documents_created": docs_created,
-        "documents_failed": docs_failed,
-    }
+    if settings.enable_backblaze_backup and settings.has_backblaze_credentials():
+        digests_created = (
+            session.query(DailyDigestRecord)
+            .filter(DailyDigestRecord.status == DigestStatus.COMPLETED.value)
+            .count()
+        )
+        digests_failed = (
+            session.query(DailyDigestRecord)
+            .filter(DailyDigestRecord.status == DigestStatus.FAILED.value)
+            .count()
+        )
+        drive_data = {
+            "provider": "Backblaze B2",
+            "status": "CONNECTED",
+            "root_folder": f"{settings.b2_bucket_name}/{settings.b2_prefix}",
+            "categories": list(VALID_CATEGORIES),
+            "documents_created": digests_created,
+            "documents_failed": digests_failed,
+        }
+    else:
+        docs_created = (
+            session.query(GoogleDocumentRecord)
+            .filter(GoogleDocumentRecord.status == DocumentStatus.CREATED.value)
+            .count()
+        )
+        docs_failed = (
+            session.query(GoogleDocumentRecord)
+            .filter(GoogleDocumentRecord.status == DocumentStatus.FAILED.value)
+            .count()
+        )
+        drive_data = {
+            "provider": "Google Drive" if settings.enable_gdrive_export else "Backblaze B2",
+            "status": "CONNECTED" if settings.enable_gdrive_export else "DECOUPLED_OPTIONAL",
+            "root_folder": "ESTD CONTENT",
+            "categories": list(VALID_CATEGORIES),
+            "documents_created": docs_created,
+            "documents_failed": docs_failed,
+        }
 
     # 5. Last Run Info
     latest_job = pipeline_orchestrator.get_latest_job()

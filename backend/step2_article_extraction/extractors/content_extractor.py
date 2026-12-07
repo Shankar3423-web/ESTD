@@ -131,16 +131,23 @@ class ContentExtractor:
                 el.decompose()
 
         # Remove elements with strong noise classes/ids
-        for el in soup.find_all(True):
-            if not getattr(el, "attrs", None):
+        for el in list(soup.find_all(True)):
+            if el.parent is None or not getattr(el, "attrs", None):
                 continue
             classes = el.get("class") or []
             class_str = " ".join(classes) if isinstance(classes, list) else str(classes)
             id_str = str(el.get("id") or "")
             if NOISE_CLASSES_PATTERN.search(class_str) or NOISE_CLASSES_PATTERN.search(id_str):
-                # Don't delete if it's the article or main container itself
-                if el.name not in ["article", "main", "body", "html"]:
-                    el.decompose()
+                # Never delete the article/main container itself or any wrapper containing it
+                # (e.g. BBC Sport's ContainerWithSidebarWrapper wrapping <main> and <article>).
+                if (
+                    el.name in ["article", "main", "body", "html"]
+                    or el.get("role") == "main"
+                    or el.find(["article", "main"]) is not None
+                    or el.find(attrs={"role": "main"}) is not None
+                ):
+                    continue
+                el.decompose()
 
     def _extract_paragraphs_from_container(self, container: Tag) -> str:
         """Extract text from all meaningful <p> tags within a container."""

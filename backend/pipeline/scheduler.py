@@ -4,7 +4,7 @@ Executes periodic news collection, extraction, deduplication, and
 Gemini AI content synthesis at configured intervals.
 """
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 from typing import Any, Dict, Optional
 
@@ -12,6 +12,7 @@ from backend.common.config.settings import get_settings
 from backend.pipeline.orchestrator import pipeline_orchestrator
 
 logger = logging.getLogger("estd.pipeline.scheduler")
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
 class ContentEngineScheduler:
@@ -33,19 +34,34 @@ class ContentEngineScheduler:
         self.last_run_status: str = "IDLE"
         self.total_runs: int = 0
         self.last_digest_run_at: Optional[datetime] = None
+        self.last_digest_date: Optional[date] = None
         self.last_digest_status: str = "IDLE"
 
-    async def trigger_daily_digest(self, dry_run: bool = False, force: bool = False) -> Dict[str, Any]:
-        """Trigger an immediate Daily Category Digest compilation in a non-blocking thread."""
+    async def trigger_daily_digest(
+        self,
+        dry_run: bool = False,
+        force: bool = False,
+        target_date: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        """Trigger an immediate Daily Category Digest compilation & Backblaze B2 upload."""
         from backend.step8_gdrive_output.services.daily_digest_service import DailyDigestService
 
-        logger.info(f"[Scheduler] Triggering Daily Digest compilation (dry_run={dry_run}, force={force})...")
+        digest_date = target_date or datetime.now(IST_TZ).date()
+        logger.info(
+            f"[Scheduler] Triggering Backblaze B2 Daily Digest for {digest_date} "
+            f"(dry_run={dry_run}, force={force})..."
+        )
         self.last_digest_status = "RUNNING"
         self.last_digest_run_at = datetime.now(timezone.utc)
+        self.last_digest_date = digest_date
 
         def _run():
             service = DailyDigestService()
-            return service.generate_all_digests_for_date(dry_run=dry_run, force=force)
+            return service.generate_all_digests_for_date(
+                target_date=digest_date,
+                dry_run=dry_run,
+                force=force,
+            )
 
         try:
             res = await asyncio.to_thread(_run)
@@ -153,17 +169,29 @@ class ContentEngineScheduler:
                 logger.error(f"[Scheduler] Error during scheduled pipeline execution: {exc}")
                 self.last_run_status = f"ERROR:{str(exc)[:60]}"
 
-            # Evaluate end-of-day category digest compilation if enabled
+            # Evaluate end-of-day category digest compilation (IST-aware, resilient to 2-hour sleep intervals)
             if settings.enable_daily_digest:
                 try:
-                    now_utc = datetime.now(timezone.utc)
-                    today_date = now_utc.date()
-                    if self.last_digest_run_at is None or self.last_digest_run_at.date() < today_date:
-                        target_parts = settings.daily_digest_time.split(":")
-                        target_hour = int(target_parts[0]) if len(target_parts) > 0 else 23
-                        target_min = int(target_parts[1]) if len(target_parts) > 1 else 59
-                        if (now_utc.hour > target_hour) or (now_utc.hour == target_hour and now_utc.minute >= target_min):
-                            asyncio.create_task(self.trigger_daily_digest(dry_run=False, force=False))
+                    now_ist = datetime.now(IST_TZ)
+                    today_ist = now_ist.date()
+                    target_parts = settings.daily_digest_time.split(":")
+                    target_hour = int(target_parts[0]) if len(target_parts) > 0 else 23
+                    target_min = int(target_parts[1]) if len(target_parts) > 1 else 59
+
+                    digest_date_to_run = None
+                    if (now_ist.hour > target_hour) or (now_ist.hour == target_hour and now_ist.minute >= target_min):
+                        digest_date_to_run = today_ist
+                    elif now_ist.hour < 6:
+                        digest_date_to_run = today_ist - timedelta(days=1)
+
+                    if digest_date_to_run and (self.last_digest_date is None or self.last_digest_date < digest_date_to_run):
+                        asyncio.create_task(
+                            self.trigger_daily_digest(
+                                dry_run=False,
+                                force=False,
+                                target_date=digest_date_to_run,
+                            )
+                        )
                 except Exception as digest_exc:
                     logger.warning(f"[Scheduler] Daily Digest evaluation notice: {digest_exc}")
 

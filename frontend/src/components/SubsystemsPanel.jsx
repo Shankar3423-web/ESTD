@@ -82,27 +82,27 @@ export default function SubsystemsPanel({ overview = {}, onOpenDriveModal }) {
           </div>
         </div>
 
-        {/* 4. Google Drive Output (Section 16) */}
+        {/* 4. Backblaze B2 Cloud Storage */}
         <div className="subsystem-card">
           <div className="subsystem-header">
             <div className="subsystem-title">
               <Cloud size={16} color="#38bdf8" />
-              Google Drive Output
+              {drive.provider || 'Backblaze B2 Storage'}
             </div>
             <span className="subsystem-status-badge">✓ {drive.status || 'CONNECTED'}</span>
           </div>
           <div className="subsystem-meta">
             <div className="tree-view" style={{ fontSize: 11, padding: 8, margin: '2px 0' }}>
-              <strong>ESTD CONTENT</strong><br />
-              ├── Artificial Intelligence<br />
-              ├── Technology<br />
-              ├── Business<br />
-              ├── Education<br />
-              └── Science
+              <strong>{drive.root_folder || 'Estd.knowledgebase/estd/daily-digests'}</strong><br />
+              ├── Entertainment<br />
+              ├── Sports<br />
+              ├── Tech<br />
+              ├── Developments<br />
+              └── Business &amp; Finance
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-              <span>Documents Created: <strong style={{ color: '#34d399' }}>{drive.documents_created ?? 0}</strong></span>
-              <span>Documents Failed: <strong style={{ color: drive.documents_failed ? '#f87171' : '#94a3b8' }}>{drive.documents_failed ?? 0}</strong></span>
+              <span>Digests Stored: <strong style={{ color: '#34d399' }}>{drive.documents_created ?? 0}</strong></span>
+              <span>Digests Failed: <strong style={{ color: drive.documents_failed ? '#f87171' : '#94a3b8' }}>{drive.documents_failed ?? 0}</strong></span>
             </div>
           </div>
         </div>

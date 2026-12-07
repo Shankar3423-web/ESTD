@@ -97,3 +97,28 @@ def test_extractor_malformed_html_handling():
     assert data["content"] is not None
     assert "aerospace navigation" in data["content"]
     assert "trajectory optimizations" in data["content"]
+
+
+def test_extractor_preserves_article_inside_sidebar_wrapper():
+    """Wrapper divs matching noise patterns (e.g. ContainerWithSidebarWrapper) must not drop <main>/<article>."""
+    bbc_like_html = """
+    <html>
+    <head><title>BBC Sport Story</title></head>
+    <body>
+      <div class="ssrcss-js09yk-ContainerWithSidebarWrapper">
+        <main id="main-content">
+          <article>
+            <p>Olympic gold medallist Elinor Barker has announced her retirement from professional cycling after a decorated career.</p>
+            <p>She won four Olympic medals along with seven world championship titles over more than a decade on the track.</p>
+          </article>
+        </main>
+        <div class="sidebar-promo"><p>Related promo sidebar text that should be stripped.</p></div>
+      </div>
+    </body>
+    </html>
+    """
+    extractor = ArticleExtractor()
+    data = extractor.extract(bbc_like_html, url="https://www.bbc.co.uk/sport/olympics/articles/test")
+    assert "Elinor Barker" in data["content"]
+    assert "four Olympic medals" in data["content"]
+    assert "Related promo sidebar" not in data["content"]

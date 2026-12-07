@@ -93,6 +93,12 @@ class ExtractionService:
 
         except ExtractionException as exc:
             duration_ms = (time.perf_counter() - start_time) * 1000
+            if is_sufficient and existing_content:
+                logger.warning(
+                    f"[EXTRACTION_SERVICE] Full scrape failed ({exc.message}); "
+                    f"falling back to sufficient source content | url='{news_item.url}' | duration={duration_ms:.2f}ms"
+                )
+                return ExtractedArticle.from_existing_content(news_item, existing_content)
             logger.error(
                 f"[EXTRACTION_SERVICE] Extraction failed | url='{news_item.url}' | "
                 f"error='{exc.message}' | duration={duration_ms:.2f}ms"

@@ -1,31 +1,28 @@
-"""Daily Category Digest service for aggregating articles and compiling Google Docs in Google Drive."""
-from datetime import date, datetime, time, timezone
+"""Daily Category Digest service for aggregating articles and uploading backups to Backblaze B2."""
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
-import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from backend.common.config.settings import get_settings
-from backend.common.constants.categories import VALID_CATEGORIES
 from backend.common.logging.logger import logger
 from backend.database.connection.session import get_db_session
 from backend.database.models.daily_digest_record import DailyDigestRecord, DigestStatus
 from backend.database.models.news_article import NewsArticle
 from backend.step8_gdrive_output.config.gdrive_settings import FINAL_CATEGORIES
+from backend.step8_gdrive_output.services.backblaze_service import BackblazeStorageService
 from backend.step8_gdrive_output.services.digest_formatter import DigestFormatter
-from backend.step8_gdrive_output.services.folder_resolver import DriveFolderResolver
-from backend.step8_gdrive_output.services.gdrive_service import GoogleDriveService
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
 class DailyDigestService:
-    """Orchestrates daily category digest generation, formatting, and Google Drive compilation."""
+    """Orchestrates daily category digest generation, formatting, and Backblaze B2 archival."""
 
     def __init__(
         self,
-        gdrive_service: Optional[GoogleDriveService] = None,
-        folder_resolver: Optional[DriveFolderResolver] = None,
+        storage_service: Optional[BackblazeStorageService] = None,
     ):
-        self.gdrive_service = gdrive_service or GoogleDriveService()
-        self.folder_resolver = folder_resolver or DriveFolderResolver(self.gdrive_service)
+        self.storage_service = storage_service or BackblazeStorageService()
 
     def get_articles_for_digest(
         self,
@@ -33,36 +30,33 @@ class DailyDigestService:
         target_date: date,
         session: Session,
         fallback_recent: bool = True,
-        max_limit: int = 50,
+        max_limit: int = 500,
     ) -> List[NewsArticle]:
-        """Fetch approved articles for a category and date.
-        
-        If no articles exist exactly for target_date and fallback_recent is True,
-        retrieves recent approved articles in that category (useful for manual runs/testing).
-        """
-        # Define UTC date boundary
-        start_dt = datetime.combine(target_date, time.min).replace(tzinfo=timezone.utc)
-        end_dt = datetime.combine(target_date, time.max).replace(tzinfo=timezone.utc)
+        """Fetch all articles stored for a category on target_date (IST day boundaries).
 
-        # Primary query: articles created on target_date
+        If no articles exist on target_date and fallback_recent is True,
+        falls back to the most recent articles in that category.
+        """
+        start_dt = datetime.combine(target_date, time.min).replace(tzinfo=IST_TZ).astimezone(timezone.utc)
+        end_dt = datetime.combine(target_date, time.max).replace(tzinfo=IST_TZ).astimezone(timezone.utc)
+
         query = (
             session.query(NewsArticle)
             .filter(NewsArticle.category == category)
             .filter(NewsArticle.created_at >= start_dt)
             .filter(NewsArticle.created_at <= end_dt)
-            .filter(NewsArticle.qa_status.in_(["APPROVED", "PUBLISHED", "AI_GENERATED"]))
             .order_by(NewsArticle.created_at.desc())
         )
         articles = query.limit(max_limit).all()
 
-        # If zero articles on target_date, fallback to recent approved/available articles
         if not articles and fallback_recent:
-            fallback_query = (
+            articles = (
                 session.query(NewsArticle)
                 .filter(NewsArticle.category == category)
                 .order_by(NewsArticle.created_at.desc())
+                .limit(max_limit)
+                .all()
             )
-            articles = fallback_query.limit(max_limit).all()
             if articles:
                 logger.info(
                     f"Target date {target_date} had 0 articles for '{category}'. "
@@ -77,21 +71,16 @@ class DailyDigestService:
         target_date: Optional[date] = None,
         dry_run: bool = False,
         force: bool = False,
+        max_articles: int = 500,
         session: Optional[Session] = None,
     ) -> Dict[str, Any]:
-        """Generate, compile, and upload one category digest Google Document.
-
-        Args:
-            category: Canonical category (Tech, Sports, Entertainment, etc.)
-            target_date: Calendar date of digest (defaults to UTC today)
-            dry_run: If True, compiles and validates document without calling Google Drive API
-            force: If True, overwrites/recreates even if a completed record exists
-            session: Optional SQLAlchemy session
-        """
-        digest_date = target_date or datetime.now(timezone.utc).date()
+        """Generate, format, and upload one category digest file to Backblaze B2."""
+        settings = get_settings()
+        digest_date = target_date or datetime.now(IST_TZ).date()
+        file_format = (settings.b2_file_format or "md").strip().lower().lstrip(".")
+        end_of_day_utc = datetime.combine(digest_date, time(23, 59, 0)).replace(tzinfo=IST_TZ).astimezone(timezone.utc)
 
         def _execute(s: Session) -> Dict[str, Any]:
-            # Check existing record for idempotency
             existing_record = (
                 s.query(DailyDigestRecord)
                 .filter(
@@ -101,22 +90,37 @@ class DailyDigestService:
                 .first()
             )
 
-            if existing_record and existing_record.status == DigestStatus.COMPLETED.value and not force and not dry_run:
+            # Skip only if the end-of-day final backup (>= 23:59 IST) already completed
+            already_finalized = bool(
+                existing_record
+                and existing_record.status == DigestStatus.COMPLETED.value
+                and existing_record.updated_at is not None
+                and existing_record.updated_at >= end_of_day_utc
+            )
+            if already_finalized and not force and not dry_run:
                 logger.info(
-                    f"Digest for '{category}' on {digest_date} already exists "
-                    f"(Doc ID: {existing_record.google_document_id}). Skipping."
+                    f"Digest for '{category}' on {digest_date} already exists in Backblaze B2 "
+                    f"(File ID: {existing_record.google_document_id}). Skipping."
                 )
                 return {
                     "category": category,
                     "date": str(digest_date),
                     "status": "ALREADY_EXISTS",
+                    "storage_provider": "backblaze_b2",
                     "article_count": existing_record.article_count,
+                    "b2_file_id": existing_record.google_document_id,
+                    "b2_url": existing_record.google_document_url,
+                    "b2_location": existing_record.google_drive_folder_id,
                     "google_document_id": existing_record.google_document_id,
                     "google_document_url": existing_record.google_document_url,
                 }
 
-            # Fetch articles from database
-            articles = self.get_articles_for_digest(category, digest_date, s)
+            articles = self.get_articles_for_digest(
+                category,
+                digest_date,
+                s,
+                max_limit=max_articles,
+            )
 
             if not articles:
                 logger.warning(f"No articles found for category '{category}' on {digest_date}.")
@@ -138,78 +142,103 @@ class DailyDigestService:
                     "category": category,
                     "date": str(digest_date),
                     "status": "EMPTY",
+                    "storage_provider": "backblaze_b2",
                     "article_count": 0,
                     "message": f"No articles available for category '{category}' on {digest_date}.",
                 }
 
-            # Format the consolidated document text
             doc_title = DigestFormatter.build_document_title(category, digest_date)
-            doc_content = DigestFormatter.format_category_digest(category, digest_date, articles)
+            doc_content = DigestFormatter.format_for_storage(
+                category=category,
+                digest_date=digest_date,
+                articles=articles,
+                file_format=file_format,
+            )
+            object_key = self.storage_service.build_object_key(
+                category=category,
+                digest_date_str=digest_date.strftime("%Y-%m-%d"),
+                file_format=file_format,
+            )
 
             if dry_run:
                 return {
                     "category": category,
                     "date": str(digest_date),
                     "status": "DRY_RUN_SUCCESS",
+                    "storage_provider": "backblaze_b2",
                     "article_count": len(articles),
                     "title": doc_title,
+                    "b2_file_name": object_key,
                     "character_count": len(doc_content),
                     "preview": doc_content[:600] + "\n...",
                 }
 
-            # Resolve Google Drive category folder ID
-            folder_id = self.folder_resolver.resolve_category_folder_id(category)
+            if not settings.enable_backblaze_backup:
+                return {
+                    "category": category,
+                    "date": str(digest_date),
+                    "status": "SKIPPED_DISABLED",
+                    "storage_provider": "backblaze_b2",
+                    "article_count": len(articles),
+                    "message": "ENABLE_BACKBLAZE_BACKUP is false in settings.",
+                }
 
-            # Upload Google Document via Google Drive API
             logger.info(
-                f"Uploading Daily Digest '{doc_title}' ({len(articles)} stories) to Google Drive folder '{folder_id}'..."
+                f"Uploading Daily Digest '{object_key}' ({len(articles)} stories) to Backblaze B2..."
             )
             try:
-                gdrive_resp = self.gdrive_service.create_google_document(
-                    title=doc_title,
-                    folder_id=folder_id,
+                upload_resp = self.storage_service.upload_text_file(
+                    object_key=object_key,
                     content=doc_content,
+                    file_format=file_format,
                 )
 
-                doc_id = gdrive_resp.get("id")
-                doc_url = gdrive_resp.get("webViewLink") or f"https://docs.google.com/document/d/{doc_id}/edit"
+                file_id = upload_resp.get("file_id")
+                file_url = upload_resp.get("s3_url") or upload_resp.get("download_url")
+                location_label = f"{upload_resp.get('bucket_name')}/{object_key}"
 
-                # Update database record on success
                 if not existing_record:
                     existing_record = DailyDigestRecord(
                         digest_date=digest_date,
                         category=category,
                         article_count=len(articles),
-                        google_document_id=doc_id,
-                        google_document_url=doc_url,
-                        google_drive_folder_id=folder_id,
+                        google_document_id=file_id,
+                        google_document_url=file_url,
+                        google_drive_folder_id=location_label,
                         status=DigestStatus.COMPLETED.value,
                     )
                     s.add(existing_record)
                 else:
                     existing_record.article_count = len(articles)
-                    existing_record.google_document_id = doc_id
-                    existing_record.google_document_url = doc_url
-                    existing_record.google_drive_folder_id = folder_id
+                    existing_record.google_document_id = file_id
+                    existing_record.google_document_url = file_url
+                    existing_record.google_drive_folder_id = location_label
                     existing_record.status = DigestStatus.COMPLETED.value
                     existing_record.error_message = None
+                    existing_record.updated_at = datetime.now(timezone.utc)
 
                 s.commit()
-                logger.info(f"Daily Digest for '{category}' successfully compiled: {doc_url}")
+                logger.info(f"Daily Digest for '{category}' uploaded to Backblaze B2: {location_label}")
 
                 return {
                     "category": category,
                     "date": str(digest_date),
                     "status": "COMPLETED",
+                    "storage_provider": "backblaze_b2",
                     "article_count": len(articles),
-                    "google_document_id": doc_id,
-                    "google_document_url": doc_url,
-                    "google_drive_folder_id": folder_id,
+                    "b2_file_id": file_id,
+                    "b2_file_name": upload_resp.get("file_name"),
+                    "b2_bucket_name": upload_resp.get("bucket_name"),
+                    "b2_size_bytes": upload_resp.get("content_length"),
+                    "b2_sha1": upload_resp.get("content_sha1"),
+                    "b2_url": file_url,
+                    "google_document_id": file_id,
+                    "google_document_url": file_url,
                 }
 
             except Exception as upload_exc:
                 err_str = str(upload_exc)
-                logger.error(f"Failed exporting Daily Digest for '{category}' to Google Drive: {err_str}")
+                logger.error(f"Failed uploading Daily Digest for '{category}' to Backblaze B2: {err_str}")
                 if not existing_record:
                     existing_record = DailyDigestRecord(
                         digest_date=digest_date,
@@ -228,6 +257,7 @@ class DailyDigestService:
                     "category": category,
                     "date": str(digest_date),
                     "status": "FAILED",
+                    "storage_provider": "backblaze_b2",
                     "article_count": len(articles),
                     "error": err_str,
                 }
@@ -243,17 +273,18 @@ class DailyDigestService:
         categories: Optional[List[str]] = None,
         dry_run: bool = False,
         force: bool = False,
+        max_articles: int = 500,
     ) -> Dict[str, Any]:
-        """Compile daily digests across all configured categories for the target date."""
-        digest_date = target_date or datetime.now(timezone.utc).date()
+        """Compile and upload daily digests across all configured categories for the target date."""
+        digest_date = target_date or datetime.now(IST_TZ).date()
         target_categories = categories or list(FINAL_CATEGORIES)
 
         results = []
         errors = []
 
         logger.info(
-            f"Starting Daily Digest compilation for {digest_date} across {len(target_categories)} categories "
-            f"(dry_run={dry_run}, force={force})..."
+            f"Starting Backblaze B2 Daily Digest compilation for {digest_date} across "
+            f"{len(target_categories)} categories (dry_run={dry_run}, force={force}, max_articles={max_articles})..."
         )
 
         for cat in target_categories:
@@ -263,6 +294,7 @@ class DailyDigestService:
                     target_date=digest_date,
                     dry_run=dry_run,
                     force=force,
+                    max_articles=max_articles,
                 )
                 results.append(res)
             except Exception as exc:
@@ -271,6 +303,7 @@ class DailyDigestService:
 
         return {
             "date": str(digest_date),
+            "storage_provider": "backblaze_b2",
             "dry_run": dry_run,
             "total_categories": len(target_categories),
             "successful_digests": len(results),
