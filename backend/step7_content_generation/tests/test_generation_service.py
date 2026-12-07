@@ -9,6 +9,8 @@ from backend.step7_content_generation.prompts.news_generation_prompt import (
 from backend.step7_content_generation.schemas.generated_news import GeneratedNews
 from backend.step7_content_generation.services.generation_service import (
     GenerationService,
+    _unescape_text,
+    clean_source_display_name,
 )
 
 
@@ -66,3 +68,11 @@ def test_generation_service_orchestration():
     assert result.category == "Tech"
     assert mock_client.generate_structured.call_count == 1
     assert mock_validator.validate_generated_news.call_count == 1
+
+
+def test_clean_source_display_name_and_unescape():
+    """Verify raw URL source names and literal escaped newlines are normalized cleanly."""
+    assert clean_source_display_name("https://telugu.oneindia.com") == "OneIndia Telugu"
+    assert clean_source_display_name("https://hindi.oneindia.com") == "OneIndia Hindi"
+    assert clean_source_display_name("The Hindu") == "The Hindu"
+    assert _unescape_text("First para.\\n\\nSecond para.") == "First para.\n\nSecond para."

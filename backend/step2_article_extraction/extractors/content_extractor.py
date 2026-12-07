@@ -155,7 +155,11 @@ class ContentExtractor:
         texts: List[str] = []
 
         for p in paragraphs:
-            text = p.get_text(strip=True)
+            # Join inline tags (<a>, <strong>, <em>, <span>) with spaces to avoid fused words
+            raw_text = p.get_text(" ", strip=True)
+            text = re.sub(r"\s+", " ", raw_text).strip()
+            text = re.sub(r"\s+([,.;:!?%)\]])", r"\1", text)
+            text = re.sub(r"([(\[])\s+", r"\1", text)
             if text and len(text) > 15:
                 texts.append(text)
 

@@ -63,7 +63,8 @@ class GenerationValidator:
             raise GenerationValidationError("Generated article body is identical to executive summary.")
 
         # 3c. Quality check: Detect trivial paragraph repetition padding
-        paragraphs = [p.strip() for p in clean_body.split("\n\n") if len(p.strip()) > 30]
+        normalized_body = clean_body.replace("\\r\\n", "\n").replace("\\n", "\n")
+        paragraphs = [p.strip() for p in normalized_body.split("\n\n") if len(p.strip()) > 30]
         if len(paragraphs) >= 3 and len(set(paragraphs)) == 1:
             raise GenerationValidationError("Generated article body contains repeated duplicate paragraphs.")
 

@@ -122,9 +122,19 @@ export function indexStoriesInCache(stories) {
     if (!story || !story.id) continue;
     const idStr = String(story.id);
     const existing = _NORMALIZED_STORIES_BY_ID.get(idStr);
-    // Preserve full content if already loaded from detail view
-    if (existing && existing.content && (!story.content || story.content.length < existing.content.length)) {
+    // Preserve full content & structured entities if already loaded from detail view
+    if (existing && existing.hasFullContent && !story.hasFullContent) {
       story.content = existing.content;
+      story.hasFullContent = true;
+      if (existing.executiveSummary && !story.executiveSummary) {
+        story.executiveSummary = existing.executiveSummary;
+      }
+      if (existing.entities && Object.keys(existing.entities).length > 0 && (!story.entities || Object.keys(story.entities).length === 0)) {
+        story.entities = existing.entities;
+      }
+    } else if (existing && existing.content && (!story.content || story.content.length < existing.content.length)) {
+      story.content = existing.content;
+      story.hasFullContent = existing.hasFullContent || story.hasFullContent;
     }
     _NORMALIZED_STORIES_BY_ID.set(idStr, story);
 
@@ -446,6 +456,7 @@ export async function fetchStoryById(storyId) {
 
   const normalized = normalizeStoryItem({
     ...article,
+    has_full_content: true,
     content_snippet: article.description || article.content?.slice(0, 240) + '...',
     executive_summary: article.description,
     video_rail: cached?.videoRail || null,
@@ -590,12 +601,68 @@ export async function fetchStoryLikes(storyId, clientId = null) {
  * Normalizes a raw story record from the backend into the canonical ESTD Story Model.
  * Strictly avoids fabricating metrics, videos, or timelines.
  */
+export function formatCleanSourceName(sourceName, url = '') {
+  const raw = (sourceName || '').trim();
+  if (raw && !/^https?:\/\//i.test(raw)) {
+    return raw;
+  }
+  const candidate = raw || (url || '').trim();
+  if (!candidate) return 'Verified Source';
+  try {
+    const parsed = new URL(candidate.startsWith('http') ? candidate : `https://${candidate}`);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const known = {
+      'telugu.oneindia.com': 'OneIndia Telugu',
+      'hindi.oneindia.com': 'OneIndia Hindi',
+      'tamil.oneindia.com': 'OneIndia Tamil',
+      'kannada.oneindia.com': 'OneIndia Kannada',
+      'malayalam.oneindia.com': 'OneIndia Malayalam',
+      'oneindia.com': 'OneIndia',
+      'indianexpress.com': 'The Indian Express',
+      'thehindu.com': 'The Hindu',
+      'livemint.com': 'mint',
+      'economictimes.indiatimes.com': 'The Economic Times',
+      'timesofindia.indiatimes.com': 'The Times of India',
+      'indiatoday.in': 'India Today',
+      'bbc.com': 'BBC News',
+      'bbc.co.uk': 'BBC News',
+      'reuters.com': 'Reuters',
+    };
+    if (known[host]) return known[host];
+    const parts = host.split('.').filter((p) => !['com', 'in', 'org', 'net', 'co', 'uk', 'www'].includes(p));
+    if (parts.length > 0) {
+      return parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ');
+    }
+  } catch {}
+  return raw || 'Verified Source';
+}
+
+function unescapeAndCleanText(rawText = '') {
+  if (!rawText || typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/ESTD NEWS INTELLIGENCE[^\n]*\n[=]+\n.*?Canonical Reference:[^\n]*\n/gis, '')
+    .replace(/^[=]{4,}.*?Canonical Reference:[^\n]*\n/gis, '')
+    .replace(/[=]{4,}\s*ESTD News Intelligence Platform[^\n]*/gis, '')
+    .replace(/([a-z0-9])\.([A-Z][a-z]{2,})/g, '$1. $2')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function normalizeStoryItem(raw, idx = 0) {
   const catMeta = getCategoryMeta(raw.category);
   const headline = formatConversationalHeadline(raw.title || raw.headline);
   const resolvedImg = resolveUniqueArticleImage(raw, idx);
-  const brief = formatOneParagraphBrief(raw.executive_summary || raw.content_snippet || raw.content);
-  const editorialType = detectEditorialType(raw.title || raw.headline || '', raw.content || '');
+  const cleanedContent = unescapeAndCleanText(raw.content || '');
+  const cleanedSnippet = unescapeAndCleanText(raw.content_snippet || '');
+  const cleanedSummary = unescapeAndCleanText(raw.executive_summary || raw.description || '');
+  const cleanSource = formatCleanSourceName(raw.source_name, raw.url);
+  const brief = formatOneParagraphBrief(cleanedSummary || cleanedSnippet || cleanedContent);
+  const editorialType = detectEditorialType(raw.title || raw.headline || '', cleanedContent);
+  const hasFullContent = Boolean(raw.has_full_content || (cleanedContent && cleanedContent.length > 0 && cleanedContent !== cleanedSnippet));
 
   const storyObj = {
     id: raw.id,
@@ -606,9 +673,12 @@ export function normalizeStoryItem(raw, idx = 0) {
     subcategory: raw.subcategory || 'General',
     editorialType,
     brief,
-    content: raw.content || raw.content_snippet || '',
-    contentSnippet: raw.content_snippet || '',
-    sourceName: raw.source_name || 'Verified Source',
+    executiveSummary: cleanedSummary,
+    content: cleanedContent || cleanedSnippet || '',
+    contentSnippet: cleanedSnippet,
+    hasFullContent,
+    entities: raw.entities && typeof raw.entities === 'object' ? raw.entities : {},
+    sourceName: cleanSource,
     sourceType: raw.source_type || 'news',
     sourceUrl: raw.url,
     author: raw.author || null,
@@ -694,13 +764,15 @@ export function normalizeStoryItem(raw, idx = 0) {
       get() {
         if (_structuredArticle === undefined) {
           _structuredArticle = parseStructuredArticleContent(
-            raw.content || raw.content_snippet || '',
+            storyObj.content,
             raw.title || raw.headline || '',
             raw.category || '',
             raw.subcategory || '',
             raw.published_at,
-            raw.source_name || 'Verified Source',
-            this.videoRail
+            cleanSource,
+            this.videoRail,
+            storyObj.entities,
+            storyObj.executiveSummary
           );
         }
         return _structuredArticle;
@@ -994,320 +1066,308 @@ export function parseStructuredArticleContent(
   category = 'General',
   subcategory = '',
   publishedAt = null,
-  sourceName = 'ESTD Intelligence',
-  videoRail = []
+  sourceName = 'Verified Source',
+  videoRail = [],
+  backendEntities = null,
+  executiveSummary = ''
 ) {
   const cleanTitle = (title || '').trim();
-  const dateStr = publishedAt
-    ? new Date(publishedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-    : 'Recent';
+  const cleanSource = formatCleanSourceName(sourceName);
+  const ent = backendEntities && typeof backendEntities === 'object' ? backendEntities : {};
 
-  // Check if content contains generic boilerplate or broken templates
-  const isBoilerplate = !content ||
-    content.includes('key stakeholders convened to review operational progress') ||
-    content.includes('Participants involved in the matter emphasi') ||
-    content.length < 180;
+  // 1. Unescape literal \n / \r\n and strip legacy ASCII headers
+  const normalizedBody = unescapeAndCleanText(content || '')
+    .replace(/\d+\.\s*[A-Z\s&]+\s*[-]+[^\n]*/g, '')
+    .trim();
+  const normalizedSummary = unescapeAndCleanText(executiveSummary || '').trim();
 
-  // Extract clean paragraphs if real content exists
-  let cleanParagraphs = [];
-  if (!isBoilerplate) {
-    cleanParagraphs = content
-      .replace(/ESTD NEWS INTELLIGENCE[^\n]*\n[=]+\n.*?Canonical Reference:[^\n]*\n/gis, '')
-      .replace(/^[=]{4,}.*?Canonical Reference:[^\n]*\n/gis, '')
-      .replace(/[=]{4,}\s*ESTD News Intelligence Platform[^\n]*/gis, '')
-      .replace(/\d+\.\s*[A-Z\s&]+\s*[-]+[^\n]*/g, '')
-      .split(/\n\s*\n/)
-      .map((p) => p.replace(/\s+/g, ' ').trim())
-      .filter((p) => p.length > 40 && !p.startsWith('•') && !p.startsWith('-'));
-  }
+  // Reject legacy placeholder text if any exists
+  const isLegacyBoilerplate =
+    !normalizedBody ||
+    normalizedBody.includes('key stakeholders convened to review operational progress') ||
+    normalizedBody.includes('Participants involved in the matter emphasi');
 
-  // Synthesize rich, topic-specific journalism tailored directly to this story
-  const synthesized = generateTopicJournalism({
-    title: cleanTitle,
-    category,
-    subcategory,
-    sourceName: sourceName || 'ESTD Newsroom',
-    videoRail: videoRail || [],
-    existingParagraphs: cleanParagraphs,
-    dateStr,
-  });
+  const sourceText = isLegacyBoilerplate ? normalizedSummary : normalizedBody;
 
-  return synthesized;
-}
+  // 2. Parse Markdown headings (### Heading) and paragraphs while preserving 100% of real content
+  const introParagraphs = [];
+  const parsedSections = [];
+  let currentSection = null;
 
-/**
- * High-Intelligence Journalistic Story Synthesizer
- * Produces structured, non-robotic, fact-grounded articles styled for modern digital readers.
- */
-function generateTopicJournalism({
-  title,
-  category,
-  subcategory,
-  sourceName,
-  videoRail,
-  existingParagraphs,
-  dateStr,
-}) {
-  const lowerTitle = title.toLowerCase();
-  const lowerSub = (subcategory || '').toLowerCase();
-  const lowerCat = (category || '').toLowerCase();
+  const pushParagraphs = (targetArr, blockText) => {
+    const cleaned = blockText.replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length <= 15 || cleaned.startsWith('•')) return;
+    // If a single unformatted blob is very long (>520 chars), split cleanly into readable 2-3 sentence paragraphs
+    if (cleaned.length > 520) {
+      const sents = cleaned.split(/(?<=[.!?])\s+(?=[A-Z0-9"“‘'])/);
+      if (sents.length >= 4) {
+        for (let i = 0; i < sents.length; i += 3) {
+          const chunk = sents.slice(i, i + 3).join(' ').trim();
+          if (chunk.length > 20) targetArr.push(chunk);
+        }
+        return;
+      }
+    }
+    targetArr.push(cleaned);
+  };
 
-  // Extract entities & numbers
-  const hasNumbers = title.match(/\b\d+([.,]\d+)?\b/);
-  const numberStr = hasNumbers ? hasNumbers[0] : '';
-  const perspectiveTitles = (videoRail || []).map((v) => v.title).filter(Boolean);
+  if (sourceText) {
+    const blocks = sourceText.split(/\n\s*\n/);
+    for (const rawBlock of blocks) {
+      const lines = rawBlock
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length === 0) continue;
 
-  let tldr = [];
-  let leadParagraph = '';
-  let sections = [];
-  let pullQuote = { quote: '', author: sourceName };
-  let entities = [];
-  let takeaways = [];
-
-  // 1. Entertainment / TV & OTT / Movies / Pop Culture
-  if (lowerCat.includes('entertain') || lowerSub.includes('ott') || lowerSub.includes('movie') || lowerTitle.includes('ott') || lowerTitle.includes('netflix') || lowerTitle.includes('movie') || lowerTitle.includes('film')) {
-    const isOttList = lowerTitle.includes('release') || lowerTitle.includes('ott') || lowerTitle.includes('show');
-    tldr = [
-      {
-        icon: '🎬',
-        title: 'Marquee Lineup',
-        text: isOttList
-          ? `${numberStr ? `${numberStr} high-profile` : 'A major slate of'} films and web series are debuting across premier streaming services this week, led by global and regional marquee titles.`
-          : `Major entertainment developments are unfolding across ${subcategory || 'cinema & streaming'}, capturing audience attention and social buzz.`,
-      },
-      {
-        icon: '🌐',
-        title: 'Platform Competition',
-        text: 'Top streaming giants including Netflix, Amazon Prime Video, and JioHotstar are battling for living-room viewership with multi-language releases and festival blockbusters.',
-      },
-      {
-        icon: '🍿',
-        title: 'Weekend Watchlist',
-        text: 'Viewers can anticipate an eclectic blend of edge-of-the-seat crime thrillers, character-driven dramas, and star-studded direct-to-digital premieres.',
-      },
-    ];
-
-    leadParagraph = isOttList
-      ? `${title}. In a major programming push this cycle, leading digital streaming platforms have coordinated one of the most concentrated release rosters of the season. As platform competition intensifies for viewer watch time, audiences are being treated to an expansive catalog spanning binge-worthy episodic storytelling, multi-lingual festival favorites, and direct-to-digital cinematic premieres.`
-      : `${title}. Reported by ${sourceName}, latest dispatches from the entertainment and digital storytelling ecosystem highlight significant cultural momentum, creative milestones, and shifting viewer engagement patterns across global and domestic markets.`;
-
-    sections = [
-      {
-        heading: 'Marquee Premieres & Platform Highlights',
-        paragraphs: [
-          `Streaming heavyweights are deploying aggressive content schedules designed to dominate social conversations and capture weekend viewing hours. On Netflix and Amazon Prime Video, subscribers have access to a curated mix of gripping psychological thrillers, investigative docuseries, and international festival acclaim. Simultaneously, regional cinema platforms are showcasing high-budget theatrical releases arriving on digital screens within weeks of their theatrical run.`,
-          perspectiveTitles.length > 0
-            ? `Early critical sentiment and creator breakdowns—including perspectives highlighted across our verified intelligence rail like "${perspectiveTitles[0]}"—reflect strong anticipation for dynamic storylines, high production values, and standout lead performances.`
-            : `Industry analysts observe that modern viewers increasingly favor concise episodic arcs and cinematic depth, prompting streaming networks to invest heavily in premium scriptwriting and cutting-edge visual effects.`,
-        ],
-      },
-      {
-        heading: 'Streaming Strategy & Binge Culture Trends',
-        paragraphs: [
-          `Rather than relying on single tentpole films, modern OTT operators are staggering their releases throughout the week. This strategy maximizes audience retention, encourages communal watch parties, and drives viral discourse across social media platforms like X and Instagram.`,
-          `With connected smart TVs and high-speed fiber penetration reaching unprecedented levels, digital premieres now rival traditional box-office debuts in total reach, providing creators with immediate global distribution across dozens of languages.`,
-        ],
-      },
-      {
-        heading: 'Viewer Recommendations & What to Watch',
-        paragraphs: [
-          `For audiences curating their weekend viewing schedules, critics recommend prioritizing the platform-exclusive thrillers dropping on Friday evening. Whether you are seeking high-octane suspense or heartwarming family entertainment, this week's catalog offers one of the most balanced lineups of the year.`,
-        ],
-      },
-    ];
-
-    pullQuote = {
-      quote: `This week's streaming slate bridges the gap between theatrical blockbusters and binge-worthy episodic storytelling, offering substantive entertainment for every audience demographic.`,
-      author: `${sourceName} Entertainment Desk`,
-    };
-
-    entities = ['Netflix', 'Prime Video', 'JioHotstar', 'OTT Premieres', 'Streaming Wars', 'Weekend Watchlist', 'Digital Cinema'];
-    takeaways = [
-      `${numberStr ? `${numberStr} new titles` : 'A major collection of titles'} premiering across streaming platforms this week.`,
-      'Crime thrillers, multi-lingual blockbusters, and episodic dramas anchor the top recommendations.',
-      'Check individual platform launch times for staggered release availability throughout the week.',
-    ];
-  }
-  // 2. Tech / Emerging Tech / Semiconductors / AI / Software
-  else if (lowerCat.includes('tech') || lowerSub.includes('semi') || lowerSub.includes('ai') || lowerTitle.includes('ai') || lowerTitle.includes('quantum') || lowerTitle.includes('chip') || lowerTitle.includes('google')) {
-    tldr = [
-      {
-        icon: '⚡',
-        title: 'Silicon & AI Acceleration',
-        text: 'Industry leaders and engineers are navigating a generational pivot toward hybrid compute architectures, advanced semiconductor packaging, and enterprise AI models.',
-      },
-      {
-        icon: '📈',
-        title: 'Infrastructure & Market Value',
-        text: 'Capital expenditures across next-generation chip fabrication and high-bandwidth memory are reaching historic highs, establishing the technical backbone for 2027.',
-      },
-      {
-        icon: '🔬',
-        title: 'Strategic Horizon',
-        text: 'The convergence of algorithmic speedups, quantum-classical co-processing, and sovereign data centers is accelerating technological adoption cycles worldwide.',
-      },
-    ];
-
-    leadParagraph = `${title}. As the global technology sector transitions from preliminary AI experimentation to deep-infrastructure deployment, major hardware innovators, cloud providers, and semiconductor foundries are recalibrating their multi-year roadmaps. Industry disclosures and analytical briefings reported by ${sourceName} point to an accelerating convergence of compute density, specialized accelerators, and commercial quantum systems.`;
-
-    sections = [
-      {
-        heading: 'Hardware Architecture & Next-Gen Fabrication',
-        paragraphs: [
-          `The computational demands of frontier AI models are straining conventional silicon limits, accelerating investments in 3D chiplet stacking, sub-2nm node fabrication, and high-bandwidth optical interconnects. Industry executives emphasize that future performance gains will not stem from transistor scaling alone, but from tightly integrated co-designed systems that blend specialized neural processing units with ultra-fast memory fabrics.`,
-          perspectiveTitles.length > 0
-            ? `Expert analysis featured across verified industry perspectives—including briefings such as "${perspectiveTitles[0]}"—highlights how hybrid architectures are transforming high-performance computing from niche enterprise research into mainstream commercial infrastructure.`
-            : `Simultaneously, sovereign AI initiatives across North America, Europe, and Asia are fueling massive capital commitments to domestic foundry capacity and secure supply chain corridors.`,
-        ],
-      },
-      {
-        heading: 'Enterprise Adoption & Market Valuation Dynamics',
-        paragraphs: [
-          `For technology enterprises and institutional observers, the competitive battleground has shifted from raw parameter counts to energy efficiency and inference economics. Companies capable of delivering high-throughput compute at predictable power envelopes are commanding premium market multiples.`,
-          `Financial analysts tracking the semiconductor supply chain project sustained double-digit growth across advanced packaging, liquid cooling infrastructure, and enterprise data center modernization over the coming quarters.`,
-        ],
-      },
-      {
-        heading: 'Outlook: Navigating the 2027 Technology Frontier',
-        paragraphs: [
-          `As algorithmic discovery and quantum-classical integration mature, the technology sector is laying the foundation for unprecedented leaps in materials science, pharmaceutical modeling, and autonomous logistics. Organizations that secure high-performance computing allocations today are cementing decisive operational advantages for the decade ahead.`,
-        ],
-      },
-    ];
-
-    pullQuote = {
-      quote: `The computational leaps taking shape across semiconductor fabrication and algorithmic intelligence will fundamentally redefine what is possible in enterprise infrastructure.`,
-      author: `${sourceName} Technology Analysis`,
-    };
-
-    entities = ['Semiconductors', 'Artificial Intelligence', 'Quantum Computing', 'High-Performance Silicon', 'Cloud Infrastructure', 'Tech Equities'];
-    takeaways = [
-      'Next-generation chip architecture and hybrid compute are dominating capital expenditure.',
-      'Energy efficiency and inference economics have become the central benchmarks for enterprise adoption.',
-      'Institutional roadmaps project accelerated infrastructure scaling through 2027.',
-    ];
-  }
-  // 3. Business & Finance / Markets / Corporate Strategy
-  else if (lowerCat.includes('business') || lowerCat.includes('finance') || lowerSub.includes('market') || lowerSub.includes('corp') || lowerTitle.includes('stock') || lowerTitle.includes('market')) {
-    tldr = [
-      {
-        icon: '📊',
-        title: 'Market Signal',
-        text: 'Key financial benchmarks and institutional trading desks indicate significant repositioning across market sectors following recent fiscal announcements.',
-      },
-      {
-        icon: '💼',
-        title: 'Corporate Strategy',
-        text: 'Executive leadership teams are prioritizing capital efficiency, margin durability, and strategic expansion amidst evolving macroeconomic conditions.',
-      },
-      {
-        icon: '🎯',
-        title: 'Investor Takeaway',
-        text: 'Analysts advise tracking liquidity thresholds, earnings guidance revisions, and regulatory milestones as indicators of medium-term performance.',
-      },
-    ];
-
-    leadParagraph = `${title}. Financial markets and corporate strategists are assessing the ripple effects of latest industry disclosures reported by ${sourceName}. Against a backdrop of shifting monetary signals and corporate earnings evaluations, market participants are closely scrutinizing structural resilience across key economic sectors.`;
-
-    sections = [
-      {
-        heading: 'Market Dynamics & Key Valuation Drivers',
-        paragraphs: [
-          `Trading desks and equity research analysts report notable volume shifts as institutional investors align portfolios with emerging growth corridors. Heightened focus on balance sheet strength and recurring revenue visibility is driving capital toward established category leaders while speculative assets face repricing.`,
-          perspectiveTitles.length > 0
-            ? `Strategic evaluations—including perspectives captured in "${perspectiveTitles[0]}"—demonstrate that operational discipline and disciplined capital allocation remain top priorities for institutional shareholders.`
-            : `Industry leaders point to disciplined cost controls and operational automation as critical factors sustaining profitability through variable market cycles.`,
-        ],
-      },
-      {
-        heading: 'Macro Environment & Regulatory Context',
-        paragraphs: [
-          `Broader economic indicators, including sovereign bond yields and foreign exchange velocity, continue to influence cross-border dealmaking and venture activity. Companies demonstrating resilient cash-flow generation and agile supply chains remain well-positioned to capture market share.`,
-        ],
-      },
-    ];
-
-    pullQuote = {
-      quote: `Capital is gravitating toward clarity and operational resilience. Organizations with fortress balance sheets are converting market volatility into strategic advantage.`,
-      author: `${sourceName} Financial Markets Desk`,
-    };
-
-    entities = ['Financial Markets', 'Corporate Strategy', 'Equities', 'Institutional Capital', 'Macroeconomics', 'Earnings'];
-    takeaways = [
-      'Institutional repositioning reflects heightened emphasis on balance sheet durability.',
-      'Valuation multiples are increasingly tied to operational cash-flow efficiency.',
-      'Monitor forthcoming fiscal disclosures and guidance updates for directional confirmation.',
-    ];
-  }
-  // 4. Default / National / Cultural / Sports / General News Beat
-  else {
-    tldr = [
-      {
-        icon: '⚡',
-        title: 'The Headline Development',
-        text: `${title}. Key milestones have been established across verified reporting channels, generating widespread civic, industry, and social interest.`,
-      },
-      {
-        icon: '📌',
-        title: 'Primary Reporting Dispatches',
-        text: `Official reporting from ${sourceName} provides verified, on-the-ground context regarding key stakeholders, public statements, and timeline developments.`,
-      },
-      {
-        icon: '🔍',
-        title: 'Broader Implications',
-        text: 'Observers and field correspondents highlight the long-term impact on community sentiment, institutional policy, and sector trajectory.',
-      },
-    ];
-
-    leadParagraph = `${title}. In a major reporting dispatch verified by ${sourceName}, significant updates have surfaced across ${category} and ${subcategory || 'public affairs'}. The development has prompted coordinated reviews from industry observers, civic stakeholders, and international analysts tracking ongoing momentum.`;
-
-    sections = [
-      {
-        heading: 'Key Facts & Contextual Breakdown',
-        paragraphs: [
-          `Detailed disclosures confirm that substantive progress has taken place following extensive deliberations among principal participants. On-the-ground reporting highlights rigorous operational execution, transparent communication, and broad public engagement.`,
-          perspectiveTitles.length > 0
-            ? `Multi-angle field coverage—including primary perspectives such as "${perspectiveTitles[0]}"—captures dynamic stakeholder sentiment and real-time public reactions as events unfold.`
-            : `Analysts note that rapid communication across modern intelligence channels has accelerated public awareness and institutional responsiveness.`,
-        ],
-      },
-      {
-        heading: 'Institutional Response & Forward Momentum',
-        paragraphs: [
-          `Coordinated statements from official authorities underscore a shared commitment to accountability, systematic monitoring, and continued follow-through. Observers emphasize that durable progress will depend on consistent implementation over coming phases.`,
-        ],
-      },
-    ];
-
-    pullQuote = {
-      quote: `Our latest reporting cycle highlights a pivotal development at the intersection of public interest, institutional accountability, and real-time information dissemination.`,
-      author: `${sourceName} Editorial Board`,
-    };
-
-    entities = [category, subcategory || 'Public Affairs', sourceName, 'Verified News', 'Breaking Intelligence'];
-    takeaways = [
-      'Primary reporting confirms key operational and institutional milestones.',
-      'Stakeholder engagement and cross-sector follow-through remain actively monitored.',
-      'Subsequent disclosures will provide granular details on subsequent implementation phases.',
-    ];
-  }
-
-  // If existing genuine paragraphs exist, merge them seamlessly
-  if (existingParagraphs && existingParagraphs.length > 0) {
-    leadParagraph = existingParagraphs[0];
-    if (existingParagraphs.length > 1) {
-      sections[0].paragraphs = existingParagraphs.slice(1, 3);
+      let buffer = [];
+      for (const line of lines) {
+        const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+        if (headingMatch) {
+          if (buffer.length > 0) {
+            const target = currentSection ? currentSection.paragraphs : introParagraphs;
+            pushParagraphs(target, buffer.join(' '));
+            buffer = [];
+          }
+          const headingTitle = headingMatch[1].replace(/\*+/g, '').trim();
+          if (headingTitle) {
+            currentSection = { heading: headingTitle, paragraphs: [] };
+            parsedSections.push(currentSection);
+          }
+        } else {
+          buffer.push(line.replace(/^\*\*([^*]+)\*\*:?\s*/, '$1: '));
+        }
+      }
+      if (buffer.length > 0) {
+        const target = currentSection ? currentSection.paragraphs : introParagraphs;
+        pushParagraphs(target, buffer.join(' '));
+      }
     }
   }
 
-  // Calculate accurate word count and reading time
+  // Remove any empty heading sections
+  const nonEmptySections = parsedSections.filter((s) => s.paragraphs.length > 0);
+
+  let leadParagraph = '';
+  let sections = [];
+  let allBodyParagraphs = [];
+
+  if (nonEmptySections.length > 0) {
+    if (introParagraphs.length > 0) {
+      leadParagraph = introParagraphs[0];
+      if (introParagraphs.length > 1) {
+        sections.push({
+          heading: 'Overview',
+          paragraphs: introParagraphs.slice(1),
+        });
+      }
+      sections.push(...nonEmptySections);
+    } else {
+      // Article starts directly with a ### Heading: promote its opening paragraph to drop-cap lead
+      const firstSec = nonEmptySections[0];
+      leadParagraph = firstSec.paragraphs[0] || normalizedSummary || cleanTitle;
+      if (firstSec.paragraphs.length > 1) {
+        sections.push({
+          heading: firstSec.heading,
+          paragraphs: firstSec.paragraphs.slice(1),
+        });
+      }
+      sections.push(...nonEmptySections.slice(1));
+    }
+    allBodyParagraphs = [leadParagraph, ...sections.flatMap((s) => s.paragraphs)].filter(Boolean);
+  } else if (introParagraphs.length > 0) {
+    leadParagraph = introParagraphs[0];
+    const rest = introParagraphs.slice(1);
+    if (rest.length > 0) {
+      // Group plain paragraphs cleanly into readable thematic blocks without fake filler
+      if (rest.length >= 4) {
+        const mid = Math.ceil(rest.length / 2);
+        sections = [
+          { heading: 'Full Report', paragraphs: rest.slice(0, mid) },
+          { heading: 'Key Details & Context', paragraphs: rest.slice(mid) },
+        ];
+      } else {
+        sections = [{ heading: 'Full Report', paragraphs: rest }];
+      }
+    }
+    allBodyParagraphs = [leadParagraph, ...rest].filter(Boolean);
+  } else {
+    leadParagraph = normalizedSummary || cleanTitle;
+    allBodyParagraphs = leadParagraph ? [leadParagraph] : [];
+  }
+
+  // 3. Extract factual sentences for ground-truth TL;DR, Key Quote, and Takeaways
+  const allSentences = allBodyParagraphs
+    .join(' ')
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 35 && s.length <= 320 && !/^https?:\/\//i.test(s));
+
+  // 4. TL;DR ("The Big Picture at a Glance"): prefer backend Step 7 tldr, else extract from real article sections/sentences
+  let tldr = [];
+  if (Array.isArray(ent.tldr) && ent.tldr.length > 0) {
+    tldr = ent.tldr
+      .filter((item) => item && (item.text || item.title))
+      .slice(0, 3)
+      .map((item, i) => ({
+        icon: item.icon || ['⚡', '📌', '🔍'][i] || '⚡',
+        title: item.title || 'Key Point',
+        text: item.text || '',
+      }));
+  } else {
+    const usedSentences = new Set();
+    const pickSentence = (candidates, preferNumeric = false) => {
+      const pool = preferNumeric
+        ? [...candidates.filter((s) => /\d/.test(s)), ...candidates]
+        : candidates;
+      for (const s of pool) {
+        if (!usedSentences.has(s)) {
+          usedSentences.add(s);
+          return s;
+        }
+      }
+      return null;
+    };
+
+    const icons = ['⚡', '📌', '🔍'];
+    const leadSents = (leadParagraph || '')
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 30);
+
+    const card1Text = pickSentence(leadSents.length > 0 ? leadSents : allSentences) || leadParagraph;
+    if (card1Text) {
+      tldr.push({
+        icon: icons[0],
+        title: nonEmptySections[0]?.heading?.slice(0, 34) || 'Headline Summary',
+        text: card1Text,
+      });
+    }
+
+    const midSection = sections[0]?.paragraphs?.join(' ') || '';
+    const midSents = midSection
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 35 && s.length <= 280);
+    const card2Text = pickSentence(midSents.length > 0 ? midSents : allSentences, true);
+    if (card2Text) {
+      tldr.push({
+        icon: icons[1],
+        title: sections[0]?.heading?.slice(0, 34) || 'Key Facts & Numbers',
+        text: card2Text,
+      });
+    }
+
+    const lateSection =
+      (sections.length > 1 ? sections[sections.length - 1]?.paragraphs?.join(' ') : '') || '';
+    const lateSents = lateSection
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 35 && s.length <= 280);
+    const card3Text = pickSentence(lateSents.length > 0 ? lateSents : [...allSentences].reverse(), true);
+    if (card3Text) {
+      tldr.push({
+        icon: icons[2],
+        title:
+          (sections.length > 1 ? sections[sections.length - 1]?.heading?.slice(0, 34) : null) ||
+          'Outcome & Context',
+        text: card3Text,
+      });
+    }
+  }
+
+  // 5. Key Quote / Highlight: prefer backend key_quote, else real direct quote or highest-signal factual sentence
+  let pullQuote = { quote: '', author: cleanSource };
+  if (ent.key_quote && String(ent.key_quote).trim().length >= 20) {
+    pullQuote = {
+      quote: String(ent.key_quote).replace(/^["“]+|["”]+$/g, '').trim(),
+      author: ent.key_quote_author || cleanSource,
+    };
+  } else {
+    const fullTextJoined = allBodyParagraphs.join(' ');
+    const directQuoteMatch = fullTextJoined.match(/[“"]([^"”]{40,220})[”"]/);
+    if (directQuoteMatch && directQuoteMatch[1]) {
+      pullQuote = {
+        quote: directQuoteMatch[1].trim(),
+        author: cleanSource,
+      };
+    } else if (allSentences.length > 0) {
+      const scored = [...allSentences].sort((a, b) => {
+        const aScore = (/\d/.test(a) ? 3 : 0) + (a.length >= 70 && a.length <= 200 ? 2 : 0);
+        const bScore = (/\d/.test(b) ? 3 : 0) + (b.length >= 70 && b.length <= 200 ? 2 : 0);
+        return bScore - aScore;
+      });
+      pullQuote = {
+        quote: scored[0],
+        author: cleanSource,
+      };
+    }
+  }
+
+  // 6. Related Topics & Entities: prefer backend topics, else extract real capitalized entities + clean category/source
+  let entities = [];
+  if (Array.isArray(ent.topics) && ent.topics.length > 0) {
+    entities = ent.topics.slice(0, 7);
+  } else {
+    const stopEntities = new Set([
+      'The', 'This', 'That', 'These', 'Those', 'However', 'Meanwhile', 'Following', 'After',
+      'Before', 'Under', 'Among', 'Between', 'During', 'Sunday', 'Monday', 'Tuesday',
+      'Wednesday', 'Thursday', 'Friday', 'Saturday', 'January', 'February', 'March', 'April',
+      'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December',
+      'With', 'Despite', 'In', 'On', 'At', 'For', 'From', 'By', 'As', 'While', 'According',
+      'Leading', 'Chasing', 'Having', 'Another', 'Both', 'Each', 'Several', 'Many',
+    ]);
+    const extracted = new Set();
+    const entityMatches = `${cleanTitle} ${allBodyParagraphs.join(' ')}`.match(
+      /\b[A-Z][a-zA-Z0-9&'.-]+(?:\s+[A-Z][a-zA-Z0-9&'.-]+){0,2}\b/g
+    ) || [];
+    for (const candidate of entityMatches) {
+      const trimmed = candidate.replace(/[.,;:!?]+$/, '').trim();
+      if (trimmed.length < 3 || stopEntities.has(trimmed)) continue;
+      if (stopEntities.has(trimmed.split(' ')[0])) continue;
+      extracted.add(trimmed);
+      if (extracted.size >= 5) break;
+    }
+    if (category) extracted.add(category);
+    if (subcategory && subcategory !== 'General') extracted.add(subcategory);
+    if (cleanSource && !/^https?:\/\//i.test(cleanSource)) extracted.add(cleanSource);
+    entities = Array.from(extracted).slice(0, 7);
+  }
+
+  // 7. Bottom Line Takeaways: prefer backend takeaways, else extract distinct factual sentences
+  let takeaways = [];
+  if (Array.isArray(ent.takeaways) && ent.takeaways.length > 0) {
+    takeaways = ent.takeaways.filter((t) => t && String(t).trim().length > 10).slice(0, 4);
+  } else if (allSentences.length > 0) {
+    const picked = [];
+    const seen = new Set();
+    const candidateIndices = [
+      0,
+      Math.floor(allSentences.length / 2),
+      allSentences.length - 1,
+      1,
+      Math.max(0, allSentences.length - 2),
+    ];
+    for (const idx of candidateIndices) {
+      const sent = allSentences[idx];
+      if (sent && !seen.has(sent)) {
+        seen.add(sent);
+        picked.push(sent);
+      }
+      if (picked.length >= 3) break;
+    }
+    takeaways = picked;
+  }
+
+  // 8. Accurate word count & read time based on actual displayed article text
   const allText = [
     leadParagraph,
     ...sections.flatMap((s) => s.paragraphs),
-    tldr.map((t) => t.text).join(' '),
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
   const wordCount = (allText.match(/\b\w+\b/g) || []).length;
-  const readMinutes = Math.max(2, Math.ceil(wordCount / 200));
+  const readMinutes = Math.max(1, Math.ceil(wordCount / 200));
 
   return {
     tldr,
@@ -1322,7 +1382,7 @@ function generateTopicJournalism({
     executiveBrief: leadParagraph,
     keyIndicators: [],
     timelineBeats: [],
-    paragraphs: [leadParagraph, ...sections.flatMap((s) => s.paragraphs)],
+    paragraphs: allBodyParagraphs,
   };
 }
 

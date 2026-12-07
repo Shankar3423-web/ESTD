@@ -437,11 +437,59 @@ class PipelineOrchestrator:
                         job.metrics.ai_generated += 1
 
                         # Persist Gemini AI synthesized report and QA status into PostgreSQL
+                        from backend.step7_content_generation.services.generation_service import (
+                            _unescape_text,
+                            clean_source_display_name,
+                        )
+
                         with get_db_session() as session:
                             art_record = session.query(NewsArticle).filter(NewsArticle.id == art_id).first()
                             if art_record:
-                                art_record.description = gen_response.data.summary
-                                art_record.content = getattr(gen_response.data, "formatted_body", None) or getattr(gen_response.data, "content", "") or art_record.content
+                                raw_title = art_record.title or ""
+                                gen_title = (getattr(gen_response.data, "title", None) or "").strip()
+                                has_non_ascii_title = any(ord(ch) > 127 for ch in raw_title)
+                                # Replace non-English/garbled source headlines with clean English generated title
+                                if gen_title and (has_non_ascii_title or art_record.language not in (None, "", "en")):
+                                    art_record.title = gen_title
+
+                                art_record.description = _unescape_text(gen_response.data.summary)
+                                raw_body = (
+                                    getattr(gen_response.data, "formatted_body", None)
+                                    or getattr(gen_response.data, "content", "")
+                                    or art_record.content
+                                )
+                                art_record.content = _unescape_text(raw_body)
+                                art_record.source_name = clean_source_display_name(
+                                    art_record.source_name or getattr(gen_response.data, "source_name", None),
+                                    art_record.url or "",
+                                )
+
+                                # Persist structured editorial intelligence into entities JSON for frontend rendering
+                                existing_entities = dict(art_record.entities) if isinstance(art_record.entities, dict) else {}
+                                if raw_title and art_record.title != raw_title:
+                                    existing_entities["original_title"] = raw_title
+                                if getattr(gen_response.data, "subtitle", None):
+                                    existing_entities["subtitle"] = gen_response.data.subtitle
+                                tldr_items = getattr(gen_response.data, "tldr", None) or []
+                                if tldr_items:
+                                    existing_entities["tldr"] = [
+                                        t.model_dump() if hasattr(t, "model_dump") else dict(t)
+                                        for t in tldr_items[:3]
+                                    ]
+                                if getattr(gen_response.data, "key_quote", None):
+                                    existing_entities["key_quote"] = gen_response.data.key_quote
+                                    existing_entities["key_quote_author"] = (
+                                        getattr(gen_response.data, "key_quote_author", None)
+                                        or art_record.source_name
+                                    )
+                                takeaways = getattr(gen_response.data, "takeaways", None) or []
+                                if takeaways:
+                                    existing_entities["takeaways"] = [str(x).strip() for x in takeaways[:4] if str(x).strip()]
+                                topics = getattr(gen_response.data, "topics", None) or []
+                                if topics:
+                                    existing_entities["topics"] = [str(x).strip() for x in topics[:8] if str(x).strip()]
+                                art_record.entities = existing_entities
+
                                 # Guarantee canonical subcategory and FK resolution
                                 from backend.common.taxonomy.subcategory_classifier import (
                                     classify_article_subcategory,

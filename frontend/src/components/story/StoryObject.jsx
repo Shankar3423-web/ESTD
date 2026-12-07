@@ -86,6 +86,8 @@ export default function StoryObject({
 
   const [story, setStory] = useState(initialStory || null);
   const [loading, setLoading] = useState(!initialStory);
+  const [isHydratingFull, setIsHydratingFull] = useState(false);
+  const [hydrationError, setHydrationError] = useState(null);
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
   const [quoteCopied, setQuoteCopied] = useState(false);
@@ -144,39 +146,60 @@ export default function StoryObject({
 
     async function loadStory() {
       setError(null);
-      try {
-        const data = await fetchStoryById(storyId);
-        if (isMounted) {
-          setStory(data);
-          trackArticleRead(data);
-          setLikesCount(data.likesCount || 0);
-          setLoading(false); // Unblock display immediately!
-        }
+      setHydrationError(null);
+      if (currentCached && !currentCached.hasFullContent) {
+        setIsHydratingFull(true);
+      }
 
-        // Fetch feed stories for adjacent/related in background if not already loaded
-        if (!cachedList || cachedList.length === 0) {
-          fetchStories({ limit: 60 })
-            .then((list) => {
-              if (isMounted && list && list.length > 0) setAllStories(list);
-            })
-            .catch(() => {});
-        }
-
-        // Fetch live likes status from PostgreSQL in background without blocking
-        fetchStoryLikes(storyId)
-          .then((likesRes) => {
-            if (isMounted && likesRes) {
-              setLikesCount(likesRes.likes_count ?? (data && data.likesCount) ?? 0);
-              setHasLiked(Boolean(likesRes.has_liked));
-            }
-          })
-          .catch(() => {});
-      } catch (err) {
-        if (isMounted && !currentCached) {
-          setError(err.message || 'Story could not be loaded.');
-          setLoading(false);
+      let lastErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const data = await fetchStoryById(storyId);
+          if (isMounted) {
+            setStory(data);
+            trackArticleRead(data);
+            setLikesCount(data.likesCount || 0);
+            setLoading(false);
+            setIsHydratingFull(false);
+          }
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 700));
+          }
         }
       }
+
+      if (lastErr && isMounted) {
+        setIsHydratingFull(false);
+        if (!currentCached) {
+          setError(lastErr.message || 'Story could not be loaded.');
+          setLoading(false);
+        } else if (!currentCached.hasFullContent) {
+          setHydrationError('Showing executive brief while full report reconnects.');
+        }
+      }
+
+      // Fetch feed stories for adjacent/related in background if not already loaded
+      if (!cachedList || cachedList.length === 0) {
+        fetchStories({ limit: 60 })
+          .then((list) => {
+            if (isMounted && list && list.length > 0) setAllStories(list);
+          })
+          .catch(() => {});
+      }
+
+      // Fetch live likes status from PostgreSQL in background without blocking
+      fetchStoryLikes(storyId)
+        .then((likesRes) => {
+          if (isMounted && likesRes) {
+            setLikesCount(likesRes.likes_count ?? 0);
+            setHasLiked(Boolean(likesRes.has_liked));
+          }
+        })
+        .catch(() => {});
     }
 
     if (storyId) {
@@ -270,7 +293,9 @@ export default function StoryObject({
     story.subcategory,
     story.publishedAt,
     story.sourceName,
-    story.videoRail
+    story.videoRail,
+    story.entities,
+    story.executiveSummary || story.brief
   );
 
   const toggleSpeech = () => {
@@ -964,6 +989,23 @@ export default function StoryObject({
 
           {/* MAIN ARTICLE JOURNALISTIC BODY */}
           <article className={`story-article-narrative-flow text-size-${fontSize}`}>
+            {isHydratingFull && (
+              <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 12 }}>
+                Loading complete article details...
+              </div>
+            )}
+            {hydrationError && (
+              <div style={{ fontSize: 13, color: '#fbbf24', marginBottom: 12 }}>
+                {hydrationError}{' '}
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  style={{ color: accentColor, textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer' }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             {/* Editorial Lead Paragraph with Drop-Cap */}
             {structured.leadParagraph && (
               <div className="article-lead-wrapper">

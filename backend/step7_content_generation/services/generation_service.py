@@ -1,6 +1,8 @@
 """Core service for transforming knowledge-source articles into validated ESTD news."""
+import re
 import time
 from typing import Optional
+from urllib.parse import urlparse
 
 from backend.common.constants.categories import ESTDCategory
 from backend.common.logging.logger import logger
@@ -16,6 +18,54 @@ from backend.step7_content_generation.schemas.generated_news import GeneratedNew
 from backend.step7_content_generation.validators.generation_validator import (
     GenerationValidator,
 )
+
+
+def clean_source_display_name(source_name: Optional[str], source_url: str = "") -> str:
+    """Convert raw URL source names (e.g. 'https://telugu.oneindia.com') to readable publisher names."""
+    raw = (source_name or "").strip()
+    if raw and not raw.lower().startswith(("http://", "https://")):
+        return raw
+
+    candidate = raw or (source_url or "").strip()
+    if not candidate:
+        return "Verified Source"
+
+    try:
+        host = urlparse(candidate).netloc.lower().lstrip("www.")
+        known = {
+            "telugu.oneindia.com": "OneIndia Telugu",
+            "hindi.oneindia.com": "OneIndia Hindi",
+            "tamil.oneindia.com": "OneIndia Tamil",
+            "kannada.oneindia.com": "OneIndia Kannada",
+            "malayalam.oneindia.com": "OneIndia Malayalam",
+            "oneindia.com": "OneIndia",
+            "indianexpress.com": "The Indian Express",
+            "thehindu.com": "The Hindu",
+            "livemint.com": "mint",
+            "economictimes.indiatimes.com": "The Economic Times",
+            "timesofindia.indiatimes.com": "The Times of India",
+            "indiatoday.in": "India Today",
+            "bbc.com": "BBC News",
+            "bbc.co.uk": "BBC News",
+            "reuters.com": "Reuters",
+        }
+        if host in known:
+            return known[host]
+        parts = [p for p in host.split(".") if p not in ("com", "in", "org", "net", "co", "uk", "www")]
+        if parts:
+            return " ".join(p.capitalize() for p in parts)
+    except Exception:
+        pass
+    return raw or "Verified Source"
+
+
+def _unescape_text(value: Optional[str]) -> str:
+    """Convert double-escaped literal newlines to genuine newlines and normalize spacing."""
+    if not value:
+        return ""
+    text = value.replace("\\r\\n", "\n").replace("\\n", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 class GenerationService:
@@ -91,6 +141,14 @@ class GenerationService:
 
         if not getattr(generated, "subcategory", None) and subcategory:
             generated.subcategory = subcategory
+
+        # Normalize escaped newlines and raw URL source names before validation/persistence
+        if getattr(generated, "content", None):
+            generated.content = _unescape_text(generated.content)
+        if getattr(generated, "summary", None):
+            generated.summary = _unescape_text(generated.summary)
+        if getattr(generated, "source_name", None):
+            generated.source_name = clean_source_display_name(generated.source_name, source_url)
 
         # Authoritatively enforce runtime UTC timestamp (prevent LLM from hallucinating training-cutoff dates)
         from datetime import datetime, timezone

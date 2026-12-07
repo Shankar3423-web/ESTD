@@ -65,30 +65,40 @@ CRITICAL FACTUAL SAFETY & GROUNDING RULES (ZERO HALLUCINATION):
    - Set source_name to: "{source_name_str}"
    - Set source_url to: "{source_url}"
 
+6. LANGUAGE & FORMATTING INTEGRITY:
+   - Always write the output (title, subtitle, summary, content, tldr, key_quote, takeaways, topics) in clear, crisp English—even if the source article is in Telugu, Hindi, or another language. Translate all names, scores, dates, and facts accurately.
+   - Use genuine newline breaks inside JSON strings (not double-escaped literal \\n sequences).
+   - Use clean Markdown level-3 headings (`### Section Title`) for subsections inside `content`.
+
 ================================================================================
 REQUIRED ESTD PUBLICATION ARTICLE STRUCTURE & QUALITY STANDARDS:
 ================================================================================
 1. TITLE:
-   - Strong, factual, high-impact headline (5-300 characters) capturing the core news event.
+   - Strong, factual, high-impact English headline (5-300 characters) capturing the core news event.
 2. SUBTITLE:
    - Informative secondary deck (up to 400 characters) providing essential context.
 3. EXECUTIVE SUMMARY:
-   - A substantive 2-4 paragraph executive brief (minimum 50 characters) summarizing the core development, key players, and primary significance.
+   - A substantive 2-3 paragraph executive brief (minimum 50 characters) summarizing the core development, key players/figures, and primary significance.
 4. ARTICLE BODY (CONTENT):
-   - COMPLETE, IN-DEPTH PUBLICATION ARTICLE.
-   - When sufficient source material exists, target approximately 800 to 1,500 words.
+   - COMPLETE, IN-DEPTH PUBLICATION ARTICLE preserving ALL specific facts, scores, statistics, names, dates, quotes, and sequences from the source.
+   - Do NOT drop match details, named individuals, financial figures, or sub-events present in the source.
+   - When sufficient source material exists, target approximately 600 to 1,500 words.
    - For concise source material, provide a thorough, complete account without artificially padding or fabricating unsupported facts.
-   - Structure the article logically using clear thematic section headings appropriate to the subject matter.
-     For example, natural sections may include:
-     * Introduction / What Happened
-     * Key Developments / Core Findings
-     * Technical / Operational Mechanics (How it Works)
-     * Industry / Market / Scientific Significance (Why it Matters)
-     * Current Deployment Status / Implementation
-     * Future Outlook / What Happens Next
-     * Conclusion
-   - Adapt section headings naturally to fit the actual story (e.g. Science stories highlight research methods and scientific discovery; Business stories highlight market impact and strategy; AI/Tech stories highlight capabilities and architectural significance).
-   - Write with the authoritative, engaging tone of a premier global technology publication.
+   - Structure the article logically using `### Section Heading` headings tailored directly to the story:
+     * Sports: Match Overview / First Innings or Opening Phase / Turning Point / Decisive Phase or Chase / Key Player Performances
+     * Tech: What Was Announced / Technical & Product Details / Market & Competitive Context / Deployment & Outlook
+     * Business & Finance: Key Announcement & Figures / Market Drivers & Strategy / Financial & Regulatory Impact / Outlook
+     * Entertainment: Core Development / Cast, Production & Release Details / Audience & Industry Context
+     * Developments: What Happened / Policy, Civic & Ground Details / Stakeholder Responses / What Happens Next
+   - Write with the authoritative, crystal-clear tone of a premier global publication.
+5. TLDR (30-SECOND BRIEFING — `tldr` array of 3 objects `{{icon, title, text}}`):
+   - Provide 3 distinct, ultra-specific briefing capsules grounded ONLY in the article's concrete facts (numbers, names, outcomes—NO generic filler like "key milestones have been established").
+6. KEY QUOTE (`key_quote` & `key_quote_author`):
+   - Provide a verbatim quote from a person/statement in the source article (with `key_quote_author` set to the speaker), OR if no direct quote exists in the source, provide the single most impactful factual highlight sentence from the article (attributed to "{source_name_str}").
+7. TAKEAWAYS (`takeaways` array of 3 strings):
+   - Provide 3 concrete, story-specific bottom-line takeaways citing real facts, metrics, or consequences from this article.
+8. TOPICS (`topics` array of 3-6 strings):
+   - Provide 3-6 specific named entities, people, teams, companies, locations, or tournaments from the article (e.g., "Baroda", "Rasikh Salam Dar", "Syed Mushtaq Ali Trophy 2026").
 
 ================================================================================
 SOURCE ARTICLE DETAILS:

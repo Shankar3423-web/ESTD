@@ -225,17 +225,31 @@ export function generateSmartBrevityBullets(story) {
     ];
   }
 
-  // Generic Dynamic Intelligence Synthesis for Any Other Story
-  const rawSnippet = story.brief || story.description || story.content || '';
-  let cleanLead = rawSnippet
+  // Fact-grounded Smart Brevity Extraction for Any Story
+  const rawBody = (story.content || story.brief || story.description || '')
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/^#{1,4}\s+.*$/gm, '')
     .replace(/^.*?In latest developments reported by.*?,/i, '')
-    .replace(/^.*?reported by.*?,/i, '')
+    .replace(/\s+/g, ' ')
     .trim();
-  if (cleanLead.length < 30) {
-    cleanLead = `${story.headline || story.title || 'This story'} marks an important milestone across ${category}.`;
-  }
-  const sentenceMatch = cleanLead.match(/([^.!?]+[.!?]+){1,2}/);
-  const bigPicture = sentenceMatch ? sentenceMatch[0].trim() : cleanLead.slice(0, 140).trim() + '.';
+
+  const sentences = rawBody
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 25 && s.length <= 260);
+
+  const bigPicture =
+    sentences[0] ||
+    (rawBody.length >= 30 ? rawBody.slice(0, 160).trim() + '...' : `${story.headline || story.title || 'This story'} in ${category}.`);
+
+  const detail1 = sentences[1] || sentences[0] || `Verified reporting from ${story.sourceName || 'primary sources'} covering ${subcategory}.`;
+  const detail2 = sentences[2] || (sentences.length > 3 ? sentences[Math.floor(sentences.length / 2)] : null);
+  const nextLine = sentences[sentences.length - 1] && sentences.length > 3
+    ? sentences[sentences.length - 1]
+    : `Further developments in ${subcategory || category} are being tracked by ${story.sourceName || 'ESTD'}.`;
+
+  const impactBullets = detail2 && detail2 !== detail1 ? [detail1, detail2] : [detail1];
 
   return [
     {
@@ -246,18 +260,15 @@ export function generateSmartBrevityBullets(story) {
     },
     {
       icon: '🎯',
-      label: 'Why It Matters',
-      badge: 'The Real Impact',
-      bullets: [
-        `For Everyday People: Directly influences product availability, policy rules, and trends in ${category}.`,
-        `For The Market: Accelerates competitive investments and shifts operational priorities across ${subcategory}.`,
-      ],
+      label: 'Key Details',
+      badge: 'Core Facts',
+      bullets: impactBullets,
     },
     {
       icon: '🔮',
       label: "What's Next",
-      badge: 'Next Milestone',
-      text: 'Key stakeholders and regulatory bodies will review measurable performance benchmarks over the next quarter.',
+      badge: 'Outcome & Outlook',
+      text: nextLine,
     },
   ];
 }

@@ -26,8 +26,9 @@ class WhitespaceNormalizer:
         if not text:
             return ""
 
-        # Step 1: Standardize line breaks
-        standardized = text.replace("\r\n", "\n").replace("\r", "\n")
+        # Step 1: Unescape literal \n / \r\n sequences if present and standardize line breaks
+        standardized = text.replace("\\r\\n", "\n").replace("\\n", "\n")
+        standardized = standardized.replace("\r\n", "\n").replace("\r", "\n")
 
         # Step 2: Process line by line for horizontal whitespace and trimming
         lines = standardized.split("\n")

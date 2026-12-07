@@ -1,10 +1,20 @@
 """Pydantic model for validated ESTD generated news."""
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from backend.common.constants.categories import ESTDCategory
+
+
+class TldrBullet(BaseModel):
+    """Fact-grounded 30-second briefing capsule for an article."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    icon: str = Field(default="⚡", max_length=16, description="Emoji icon representing the key point.")
+    title: str = Field(..., min_length=2, max_length=80, description="Short 2-4 word label.")
+    text: str = Field(..., min_length=10, max_length=400, description="Fact-grounded 1-2 sentence takeaway.")
 
 
 class GeneratedNews(BaseModel):
@@ -20,7 +30,7 @@ class GeneratedNews(BaseModel):
         ...,
         min_length=5,
         max_length=300,
-        description="Clear, professional headline summarizing the development.",
+        description="Clear, professional English headline summarizing the development.",
     )
     subtitle: Optional[str] = Field(
         default=None,
@@ -40,18 +50,40 @@ class GeneratedNews(BaseModel):
         ...,
         min_length=20,
         max_length=3000,
-        description="Concise 2-4 paragraph executive brief of key facts.",
+        description="Concise 2-3 paragraph executive brief of key facts.",
     )
     content: str = Field(
         ...,
         min_length=100,
-        description="Comprehensive article body strictly synthesizing source facts without speculation.",
+        description="Comprehensive article body strictly synthesizing source facts with ### section headings.",
+    )
+    tldr: List[TldrBullet] = Field(
+        default_factory=list,
+        description="3 fact-grounded quick briefing points specific to this story.",
+    )
+    key_quote: Optional[str] = Field(
+        default=None,
+        max_length=500,
+        description="Exact quote or standout factual highlight directly from the source article.",
+    )
+    key_quote_author: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="Speaker or source attribution for key_quote.",
+    )
+    takeaways: List[str] = Field(
+        default_factory=list,
+        description="3 concrete, story-specific bottom-line takeaways grounded in the article.",
+    )
+    topics: List[str] = Field(
+        default_factory=list,
+        description="3-6 key named entities, people, organizations, or events mentioned in the article.",
     )
     source_name: str = Field(
         ...,
         min_length=1,
         max_length=255,
-        description="Name of the original publisher or news outlet.",
+        description="Clean display name of the original publisher or news outlet.",
     )
     source_url: str = Field(
         ...,
