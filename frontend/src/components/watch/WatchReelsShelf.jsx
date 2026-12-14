@@ -3,6 +3,7 @@ import { Zap, Play, ChevronLeft, ChevronRight, ArrowRight, Flame } from 'lucide-
 import ImageWithFallback from '../common/ImageWithFallback';
 import { getCategoryMeta } from '../../constants/taxonomy';
 import WatchReelPlayerModal from './WatchReelPlayerModal';
+import { preloadStoriesImages } from '../../utils/imageCache';
 
 /**
  * WatchReelsShelf: YouTube Shorts / Hot News Reels Experience.
@@ -32,6 +33,12 @@ export default function WatchReelsShelf({
       setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 10);
     }
   };
+
+  useEffect(() => {
+    if (reels && reels.length > 0) {
+      preloadStoriesImages(reels, { priorityCount: 8 });
+    }
+  }, [reels]);
 
   useEffect(() => {
     if (!isFullGrid) {

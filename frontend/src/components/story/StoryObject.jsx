@@ -379,6 +379,36 @@ export default function StoryObject({
   const leadParagraph = reportParagraphs[0];
   const remainingParagraphs = reportParagraphs.slice(1);
 
+  const renderInlineText = (text = '') => {
+    const str = String(text || '');
+    const parts = str.split(/(\*\*[^*]+\*\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return <strong key={idx} className="narrative-inline-strong">{part.slice(2, -2)}</strong>;
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  };
+
+  const renderListItemBody = (rawText = '') => {
+    const str = String(rawText || '').trim();
+    // If no explicit **bold** was used and item starts with "Label: description", bold the label cleanly
+    if (!str.includes('**')) {
+      const colonIdx = str.indexOf(':');
+      if (colonIdx > 1 && colonIdx <= 48 && !/^https?$/i.test(str.slice(0, colonIdx))) {
+        const label = str.slice(0, colonIdx + 1);
+        const rest = str.slice(colonIdx + 1);
+        return (
+          <>
+            <strong className="narrative-inline-strong">{label}</strong>
+            {rest}
+          </>
+        );
+      }
+    }
+    return renderInlineText(str);
+  };
+
   return (
     <div className="story-object-view" style={{ maxWidth: 1380, margin: '0 auto', paddingBottom: 100 }}>
       {/* 1. TOP HERO SECTION: TWO EQUAL-LENGTH COLUMNS (Image on left, Actions & Provenance on right) */}
@@ -488,6 +518,9 @@ export default function StoryObject({
           <h1 className="story-object-headline">
             {story.originalTitle || story.headline}
           </h1>
+          {story.entities?.subtitle && (
+            <p className="story-object-subtitle">{story.entities.subtitle}</p>
+          )}
 
           {/* 16:9 CINEMATIC HERO MEDIA FRAME (Length perfectly fills column to match right cards) */}
           <div className="story-hero-media-wrapper">
@@ -502,6 +535,7 @@ export default function StoryObject({
                 category={story.category}
                 subcategory={story.subcategory}
                 aspectRatio="16/9"
+                priority={true}
               />
 
               {/* Floating Round 60-Second Flash Bite Launcher (Top-Left) */}
@@ -523,6 +557,7 @@ export default function StoryObject({
                       subcategory={story.subcategory}
                       className="flash-ring-avatar"
                       size="thumb"
+                      priority={true}
                     />
                   </div>
                   <span className="flash-ring-pulse-badge">
@@ -810,7 +845,7 @@ export default function StoryObject({
             </div>
           </div>
 
-          <div className="bento-deck-grid">
+          <div className={`bento-deck-grid ${structured.pullQuote?.quote ? '' : 'no-quote'}`}>
             {/* LEFT SIDE: KEY QUOTE COMMAND CARD (Fills the left side space with dramatic Gen-Z aesthetic) */}
             {structured.pullQuote?.quote && (
               <div
@@ -917,7 +952,7 @@ export default function StoryObject({
               </span>
               <span className="reader-stat-pill">
                 <FileText size={13} style={{ color: '#94a3b8' }} />
-                <span>{structured.wordCount || 420} words</span>
+                <span>{structured.wordCount > 0 ? structured.wordCount : 420} words</span>
               </span>
               <span className="reader-stat-pill verified-coverage-pill">
                 <ShieldCheck size={13} style={{ color: '#10b981' }} />
@@ -1019,16 +1054,16 @@ export default function StoryObject({
                       <span className="lead-drop-cap" style={{ color: accentColor, textShadow: `0 0 20px ${accentColor}44` }}>
                         {structured.leadParagraph.charAt(0)}
                       </span>
-                      <p className="lead-text">{structured.leadParagraph.slice(1)}</p>
+                      <p className="lead-text">{renderInlineText(structured.leadParagraph.slice(1))}</p>
                     </>
                   ) : (
-                    <p className="lead-text">{structured.leadParagraph}</p>
+                    <p className="lead-text">{renderInlineText(structured.leadParagraph)}</p>
                   )}
                 </div>
               </div>
             )}
 
-            {/* Editorial Subsections with Headings & Narrative */}
+            {/* Editorial Subsections with Headings, Formatted Lists & Justified Narrative */}
             {structured.sections && structured.sections.length > 0 ? (
               structured.sections.map((sec, sIdx) => (
                 <div key={sIdx} className="article-narrative-section">
@@ -1036,17 +1071,61 @@ export default function StoryObject({
                     <span className="heading-accent-bar" style={{ background: accentColor }} />
                     <span>{sec.heading}</span>
                   </h3>
-                  {sec.paragraphs.map((p, pIdx) => (
-                    <p key={pIdx} className="narrative-paragraph">
-                      {p}
-                    </p>
-                  ))}
+                  {sec.blocks && sec.blocks.length > 0
+                    ? sec.blocks.map((block, bIdx) =>
+                        block.type === 'list' ? (
+                          block.ordered ? (
+                            <ol key={bIdx} className="narrative-list narrative-list-ordered">
+                              {block.items.map((item, iIdx) => (
+                                <li key={iIdx} className="narrative-list-item">
+                                  <span
+                                    className="narrative-list-marker"
+                                    style={{
+                                      color: accentColor,
+                                      borderColor: `${accentColor}44`,
+                                      background: `${accentColor}14`,
+                                    }}
+                                  >
+                                    {item.num || iIdx + 1}
+                                  </span>
+                                  <span className="narrative-list-item-text">
+                                    {renderListItemBody(item.text)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ol>
+                          ) : (
+                            <ul key={bIdx} className="narrative-list narrative-list-bulleted">
+                              {block.items.map((item, iIdx) => (
+                                <li key={iIdx} className="narrative-list-item">
+                                  <span
+                                    className="narrative-list-dot"
+                                    style={{ background: accentColor }}
+                                  />
+                                  <span className="narrative-list-item-text">
+                                    {renderListItemBody(item.text)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )
+                        ) : (
+                          <p key={bIdx} className="narrative-paragraph">
+                            {renderInlineText(block.text)}
+                          </p>
+                        )
+                      )
+                    : sec.paragraphs.map((p, pIdx) => (
+                        <p key={pIdx} className="narrative-paragraph">
+                          {renderInlineText(p)}
+                        </p>
+                      ))}
                 </div>
               ))
             ) : (
               remainingParagraphs.map((paragraph, pIdx) => (
                 <p key={pIdx} className="narrative-paragraph">
-                  {paragraph}
+                  {renderInlineText(paragraph)}
                 </p>
               ))
             )}

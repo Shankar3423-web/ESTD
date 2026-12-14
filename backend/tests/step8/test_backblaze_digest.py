@@ -3,8 +3,8 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 from backend.common.config.settings import Settings
-from backend.step8_gdrive_output.services.backblaze_service import BackblazeStorageService
-from backend.step8_gdrive_output.services.digest_formatter import DigestFormatter
+from backend.step8_backblaze_output.services.backblaze_service import BackblazeStorageService
+from backend.step8_backblaze_output.services.digest_formatter import DigestFormatter
 
 
 def _make_sample_article(idx: int, category: str = "Tech"):

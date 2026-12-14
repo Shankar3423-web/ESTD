@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import ImageWithFallback from '../common/ImageWithFallback';
 import { getCategoryMeta } from '../../constants/taxonomy';
+import { preloadStoriesImages } from '../../utils/imageCache';
 import {
   generateSmartBrevityBullets,
   formatCleanHeadline,
@@ -57,6 +58,15 @@ export default function FlashBiteModal({
 
   // Active Story
   const currentStory = storyList[activeIndex] || story;
+
+  // Preload current + next 4 flash bite stories while modal is open
+  useEffect(() => {
+    if (!isOpen || storyList.length === 0) return;
+    const lookahead = storyList.slice(activeIndex, activeIndex + 5);
+    if (lookahead.length > 0) {
+      preloadStoriesImages(lookahead, { priorityCount: lookahead.length });
+    }
+  }, [isOpen, storyList, activeIndex]);
 
   // Category accent
   const currentAccent = useMemo(() => {
@@ -214,6 +224,7 @@ export default function FlashBiteModal({
               subcategory={currentStory.subcategory}
               className="flash-modal-hero-img"
               size="large"
+              priority={true}
             />
             <div className="flash-modal-hero-overlay" />
             <h2 className="flash-modal-headline">{formatCleanHeadline(currentStory)}</h2>

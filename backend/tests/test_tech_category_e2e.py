@@ -34,7 +34,7 @@ from backend.step7_content_generation.validators.generation_validator import (
     GenerationValidator,
     GenerationValidationError,
 )
-from backend.step8_gdrive_output.services.folder_resolver import DriveFolderResolver, CANONICAL_SUBCATEGORY_FOLDERS
+from backend.google_drive_legacy.services.folder_resolver import DriveFolderResolver, CANONICAL_SUBCATEGORY_FOLDERS
 
 
 class TestTechTaxonomy:

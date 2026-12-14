@@ -1,5 +1,6 @@
 """Unified service layer orchestrating Step 6 MCP integrations."""
 from datetime import datetime, timezone
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -8,8 +9,10 @@ from backend.step6_mcp.config.mcp_settings import MCPSettings, get_mcp_settings
 from backend.step6_mcp.exceptions import (
     MCPAuthenticationError,
     MCPConfigurationError,
+    MCPConnectionError,
     MCPException,
     MCPSecurityError,
+    MCPTimeoutError,
     MCPToolExecutionError,
 )
 from backend.step6_mcp.google.client import GoogleDriveMCPClient
@@ -39,6 +42,43 @@ class MCPService:
         self.settings = settings or get_mcp_settings()
         self.postgres_health = postgres_health or PostgresMCPHealthChecker(self.settings)
         self.google_health = google_health or GoogleDriveMCPHealthChecker(self.settings)
+        self._pg_lock = threading.RLock()
+        self._pg_client: Optional[PostgresMCPClient] = None
+
+    def _get_or_connect_postgres_client(self) -> PostgresMCPClient:
+        """Return an active pooled PostgresMCPClient, reconnecting if closed or dead."""
+        with self._pg_lock:
+            if self._pg_client is not None:
+                proc = getattr(self._pg_client, "_proc", None)
+                is_init = getattr(self._pg_client, "_is_initialized", True)
+                if is_init and (proc is None or proc.poll() is None):
+                    return self._pg_client
+                try:
+                    self._pg_client.close()
+                except Exception:
+                    pass
+                self._pg_client = None
+
+            client = PostgresMCPClient(self.settings)
+            client.connect()
+            self._pg_client = client
+            return client
+
+    def close(self) -> None:
+        """Close any pooled MCP child processes."""
+        with self._pg_lock:
+            if self._pg_client is not None:
+                try:
+                    self._pg_client.close()
+                except Exception:
+                    pass
+                self._pg_client = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def get_health_status(self) -> MCPStatusResponse:
         """Run health verification on all configured MCP servers and compile unified status."""
@@ -112,10 +152,17 @@ class MCPService:
         return resources
 
     def query_knowledge_source(self, sql: str) -> List[Dict[str, Any]]:
-        """Safely execute a read-only query against the ESTD PostgreSQL knowledge source via MCP."""
+        """Safely execute a read-only query against the ESTD PostgreSQL knowledge source via pooled MCP."""
         self.settings.validate_sql_safety(sql)
-        with PostgresMCPClient(self.settings) as client:
-            return client.execute_query(sql)
+        with self._pg_lock:
+            try:
+                client = self._get_or_connect_postgres_client()
+                return client.execute_query(sql)
+            except (MCPConnectionError, MCPTimeoutError, BrokenPipeError, OSError) as exc:
+                logger.warning(f"Pooled PostgreSQL MCP connection reset ({exc}); reconnecting...")
+                self.close()
+                client = self._get_or_connect_postgres_client()
+                return client.execute_query(sql)
 
     def search_drive(self, query: str) -> str:
         """Search Google Drive via the Google Drive MCP server."""

@@ -27,6 +27,7 @@ from backend.common.logging.logger import logger
 from backend.database.connection.session import get_db_session
 from backend.database.models.news_article import NewsArticle
 from backend.database.models.radar_drop import RadarDrop
+from backend.step7_content_generation.client.ai_router_client import AIRouterClient
 from backend.step7_content_generation.client.gemini_client import GeminiClient
 
 
@@ -269,12 +270,12 @@ def _infer_upcoming_date_from_text(text: str, now_utc: datetime, fallback_offset
 class RadarService:
     """Extracts, caches, and serves dynamic Weekly Radar drops from live ESTD news."""
 
-    def __init__(self, gemini_client: Optional[GeminiClient] = None):
+    def __init__(self, gemini_client: Optional[AIRouterClient | GeminiClient] = None):
         self._gemini_client = gemini_client
 
-    def _get_gemini_client(self) -> GeminiClient:
+    def _get_gemini_client(self) -> AIRouterClient | GeminiClient:
         if self._gemini_client is None:
-            self._gemini_client = GeminiClient()
+            self._gemini_client = AIRouterClient()
         return self._gemini_client
 
     def _select_candidate_articles(self, session: Session, now_utc: datetime) -> List[NewsArticle]:
@@ -524,11 +525,15 @@ Strict Rules:
             }
 
         extracted: List[Dict[str, Any]] = []
-        extraction_mode = "gemini_ai"
+        extraction_mode = "ai_router"
         try:
             extracted = self._extract_via_gemini(candidates, now_utc)
+            ai_client = self._get_gemini_client()
+            used_provider = getattr(ai_client, "last_provider_used", None)
+            if used_provider:
+                extraction_mode = f"{used_provider}_ai"
         except Exception as exc:
-            logger.warning(f"[WeeklyRadar] Gemini extraction failed, using deterministic fallback: {exc}")
+            logger.warning(f"[WeeklyRadar] AI extraction failed, using deterministic fallback: {exc}")
             extraction_mode = "heuristic_fallback"
 
         if len(extracted) < 4:

@@ -44,7 +44,7 @@ class ContentEngineScheduler:
         target_date: Optional[date] = None,
     ) -> Dict[str, Any]:
         """Trigger an immediate Daily Category Digest compilation & Backblaze B2 upload."""
-        from backend.step8_gdrive_output.services.daily_digest_service import DailyDigestService
+        from backend.step8_backblaze_output.services.daily_digest_service import DailyDigestService
 
         digest_date = target_date or datetime.now(IST_TZ).date()
         logger.info(

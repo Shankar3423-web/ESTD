@@ -1,5 +1,6 @@
 import { apiRequest } from './client';
 import { getCategoryMeta } from '../constants/taxonomy';
+import { preloadStoriesImages, preloadImageBatch } from '../utils/imageCache';
 
 /**
  * Retrieves all 5 canonical categories seeded in PostgreSQL.
@@ -44,7 +45,7 @@ const _NORMALIZED_STORIES_BY_ID = new Map();
 const _CATEGORY_STORIES_CACHE = new Map();
 const _CLIENT_STORIES_CACHE = new Map();
 const _IN_FLIGHT_STORIES = new Map();
-const _STORIES_CACHE_TTL_MS = 300000; // 5 minutes cache TTL
+const _STORIES_CACHE_TTL_MS = 45000; // 45s cache TTL so newly scraped news appears promptly
 let _FEED_WARMED_AT = 0;
 
 // Single-parse in-memory cache for liked story IDs (avoids JSON.parse per card)
@@ -93,7 +94,7 @@ export function persistFeedCacheAsync(stories) {
         source_type: s.sourceType,
         url: s.sourceUrl,
         author: s.author,
-        image_url: s.rawImageUrl || s.imageUrl,
+        image_url: optimizeImageUrl(s.rawImageUrl || s.imageUrl),
         published_at: s.publishedAt,
         created_at: s.createdAt,
         content_snippet: s.contentSnippet || s.brief,
@@ -113,11 +114,27 @@ export function persistFeedCacheAsync(stories) {
   }
 }
 
+function _storyRecencySortKey(story) {
+  const ts = Date.parse(story?.createdAt || story?.ingestedAt || story?.publishedAt || 0);
+  const idNum = Number(story?.id) || 0;
+  return { ts: Number.isNaN(ts) ? 0 : ts, idNum };
+}
+
+function _compareStoriesNewestFirst(a, b) {
+  const ka = _storyRecencySortKey(a);
+  const kb = _storyRecencySortKey(b);
+  if (kb.ts !== ka.ts) return kb.ts - ka.ts;
+  return kb.idNum - ka.idNum;
+}
+
 /**
  * Indexes normalized stories into central memory and category buckets.
+ * Keeps each category bucket sorted newest-first so newly scraped articles never sink behind old cache items.
  */
 export function indexStoriesInCache(stories) {
   if (!Array.isArray(stories) || stories.length === 0) return;
+  const touchedCategories = new Set();
+
   for (const story of stories) {
     if (!story || !story.id) continue;
     const idStr = String(story.id);
@@ -150,6 +167,14 @@ export function indexStoriesInCache(stories) {
       } else {
         list[existingIdx] = story;
       }
+      touchedCategories.add(cat);
+    }
+  }
+
+  for (const cat of touchedCategories) {
+    const list = _CATEGORY_STORIES_CACHE.get(cat);
+    if (list && list.length > 1) {
+      list.sort(_compareStoriesNewestFirst);
     }
   }
 }
@@ -164,6 +189,7 @@ try {
         item && item.headline && item.categoryMeta ? item : normalizeStoryItem(item, idx)
       );
       indexStoriesInCache(normalized);
+      preloadStoriesImages(normalized.slice(0, 36), { priorityCount: 16 });
     }
   }
 } catch (e) {
@@ -187,7 +213,7 @@ export function getCachedStories({ category, subcategory, search, limit } = {}) 
       }
     }
   } else {
-    results = Array.from(_NORMALIZED_STORIES_BY_ID.values());
+    results = Array.from(_NORMALIZED_STORIES_BY_ID.values()).sort(_compareStoriesNewestFirst);
   }
 
   // Fallback to localStorage if in-memory store is empty
@@ -245,7 +271,7 @@ export function getCachedStories({ category, subcategory, search, limit } = {}) 
  * subcategory, image URL, and full content.
  * Includes in-memory client-side TTL caching & in-flight deduplication to eliminate repeated network latency.
  */
-export async function fetchStories({ category, subcategory, search, limit = 150, forceRefresh = false } = {}) {
+export async function fetchStories({ category, subcategory, search, limit = 200, forceRefresh = false } = {}) {
   const queryParams = new URLSearchParams();
   if (category && category !== 'All') {
     queryParams.append('category', category);
@@ -269,12 +295,13 @@ export async function fetchStories({ category, subcategory, search, limit = 150,
       return cached.items;
     }
 
-    // 2. Category-level memory cache satisfaction when general feed is warm
+    // 2. Category-level memory cache satisfaction only when it already holds at least `limit` stories
     if (category && category !== 'All' && (!subcategory || subcategory === 'All') && !search) {
       const catStories = _CATEGORY_STORIES_CACHE.get(category);
       const isWarm = Date.now() - _FEED_WARMED_AT < _STORIES_CACHE_TTL_MS;
-      if (catStories && ((isWarm && catStories.length > 0) || catStories.length >= (limit ? Math.min(limit, 20) : 20))) {
-        return limit ? catStories.slice(0, limit) : catStories;
+      const needed = limit || 200;
+      if (isWarm && catStories && catStories.length >= needed) {
+        return catStories.slice(0, needed);
       }
     }
 
@@ -301,7 +328,10 @@ export async function fetchStories({ category, subcategory, search, limit = 150,
 
   const fetchPromise = (async () => {
     try {
-      const data = await apiRequest(`/pipeline/articles${queryStr}`);
+      const data = await apiRequest(
+        `/pipeline/articles${queryStr}`,
+        forceRefresh ? { cache: 'no-store' } : {}
+      );
       const items = data?.items || [];
       _SEEN_FEED_IMAGE_KEYS.clear();
 
@@ -322,6 +352,14 @@ export async function fetchStories({ category, subcategory, search, limit = 150,
         persistFeedCacheAsync(normalized);
       }
 
+      // Preload top visible images before returning so news + images render together immediately,
+      // while remaining images warm concurrently in the background.
+      await preloadStoriesImages(normalized, {
+        priorityCount: 12,
+        waitForPriority: true,
+        waitTimeoutMs: 700,
+      });
+
       return normalized;
     } finally {
       _IN_FLIGHT_STORIES.delete(queryStr);
@@ -338,10 +376,10 @@ export async function fetchStories({ category, subcategory, search, limit = 150,
 export async function prefetchCategory(categoryName) {
   if (!categoryName || categoryName === 'All') return;
   const existing = _CATEGORY_STORIES_CACHE.get(categoryName);
-  if (existing && (existing.length >= 10 || Date.now() - _FEED_WARMED_AT < _STORIES_CACHE_TTL_MS)) {
+  if (existing && existing.length >= 200 && Date.now() - _FEED_WARMED_AT < _STORIES_CACHE_TTL_MS) {
     return existing;
   }
-  return fetchStories({ category: categoryName, limit: 100 }).catch(() => []);
+  return fetchStories({ category: categoryName, limit: 200 }).catch(() => []);
 }
 
 /**
@@ -352,7 +390,7 @@ export async function prefetchAllCategories() {
   if (Date.now() - _FEED_WARMED_AT < _STORIES_CACHE_TTL_MS || _IN_FLIGHT_STORIES.size > 0) {
     return;
   }
-  return fetchStories({ limit: 150 }).catch(() => []);
+  return fetchStories({ limit: 200 }).catch(() => []);
 }
 
 /**
@@ -382,6 +420,11 @@ export async function askEstdIntelligence({ query, category, subcategory, limit 
 
   const rawArticles = res.articles || [];
   const normalizedArticles = rawArticles.map((item, idx) => normalizeStoryItem(item, idx));
+  await preloadStoriesImages(normalizedArticles, {
+    priorityCount: 8,
+    waitForPriority: true,
+    waitTimeoutMs: 550,
+  });
 
   return {
     ...res,
@@ -473,6 +516,11 @@ export async function fetchStoryById(storyId) {
 
   // Save in memory registry for subsequent O(1) instant retrieval
   indexStoriesInCache([normalized]);
+  await preloadStoriesImages([normalized], {
+    priorityCount: 1,
+    waitForPriority: true,
+    waitTimeoutMs: 400,
+  });
 
   // Non-blocking background fetch of video perspectives
   fetchStoryVideos(storyId)
@@ -544,6 +592,11 @@ export async function fetchEstdpodEpisodes(category = null, limit = 20) {
     const queryString = params.toString() ? `?${params.toString()}` : '';
     const res = await apiRequest(`/api/v1/podcasts/episodes${queryString}`);
     if (res?.episodes && res.episodes.length > 0) {
+      const thumbUrls = res.episodes.flatMap((ep) => [
+        ep.thumbnail_url || (ep.youtube_video_id ? `https://i.ytimg.com/vi/${ep.youtube_video_id}/hqdefault.jpg` : ''),
+        ep.guest_avatar_url || '',
+      ]);
+      preloadImageBatch(thumbUrls, { priorityCount: 6 });
       return res.episodes;
     }
     return DEFAULT_ESTDPOD_EPISODES;
@@ -647,15 +700,74 @@ function unescapeAndCleanText(rawText = '') {
     .replace(/ESTD NEWS INTELLIGENCE[^\n]*\n[=]+\n.*?Canonical Reference:[^\n]*\n/gis, '')
     .replace(/^[=]{4,}.*?Canonical Reference:[^\n]*\n/gis, '')
     .replace(/[=]{4,}\s*ESTD News Intelligence Platform[^\n]*/gis, '')
-    .replace(/([a-z0-9])\.([A-Z][a-z]{2,})/g, '$1. $2')
+    .replace(/([।॥!?])([^\s"”’\)\],.])/g, '$1 $2')
+    .replace(/([a-z0-9])\.(?=[A-Z][a-z]{2,}|[\u0900-\u0D7F])/g, '$1. ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/**
+ * Splits prose into sentences across Latin and Indic scripts (handling `.`, `!`, `?`, `।`, `॥`)
+ * without ever splitting inside list markers like `1.` or `2.`.
+ */
+function splitIntoSentences(text = '') {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const rawParts = clean
+    .split(/(?<=[.!?।॥])\s+(?=[A-Z0-9"“‘'\u0900-\u0D7F])/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const parts = rawParts.length > 1
+    ? rawParts
+    : clean.split(/(?<=[.!?।॥])\s+/u).map((s) => s.trim()).filter(Boolean);
+
+  // Merge back any trailing list index (e.g. "2.") so it never ends a sentence on its own
+  const merged = [];
+  for (const part of parts) {
+    if (merged.length > 0 && /(?:^|\s)\d{1,2}\.$/.test(merged[merged.length - 1])) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`;
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Cleanly caps a card/quote snippet at a sentence or word boundary without cutting words in half.
+ */
+function truncateAtSentenceOrWord(text = '', maxChars = 210) {
+  const clean = (text || '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  const sentences = splitIntoSentences(clean);
+  if (sentences.length > 1) {
+    let acc = '';
+    for (const s of sentences) {
+      const next = acc ? `${acc} ${s}` : s;
+      if (next.length <= maxChars) {
+        acc = next;
+      } else {
+        break;
+      }
+    }
+    if (acc.length >= 60) return acc;
+  }
+  const slice = clean.slice(0, maxChars);
+  const lastSpace = slice.lastIndexOf(' ');
+  const trimmed = lastSpace > 60 ? slice.slice(0, lastSpace).trim() : slice.trim();
+  return /[.!?।॥"”]$/.test(trimmed) ? trimmed : `${trimmed}…`;
 }
 
 export function normalizeStoryItem(raw, idx = 0) {
   const catMeta = getCategoryMeta(raw.category);
   const headline = formatConversationalHeadline(raw.title || raw.headline);
-  const resolvedImg = resolveUniqueArticleImage(raw, idx);
+  const resolvedImg = optimizeImageUrl(resolveUniqueArticleImage(raw, idx));
+  const fallbackImg = optimizeImageUrl(
+    getTopicFallbackImage(raw.category || 'Tech', raw.subcategory || 'General', raw.id || idx)
+  );
   const cleanedContent = unescapeAndCleanText(raw.content || '');
   const cleanedSnippet = unescapeAndCleanText(raw.content_snippet || '');
   const cleanedSummary = unescapeAndCleanText(raw.executive_summary || raw.description || '');
@@ -683,7 +795,8 @@ export function normalizeStoryItem(raw, idx = 0) {
     sourceUrl: raw.url,
     author: raw.author || null,
     rawImageUrl: resolvedImg,
-    imageUrl: optimizeImageUrl(resolvedImg, 420),
+    imageUrl: resolvedImg,
+    fallbackImageUrl: fallbackImg,
     publishedAt: raw.published_at,
     createdAt: raw.created_at,
     ingestedAt: raw.created_at,
@@ -826,10 +939,12 @@ function formatConversationalHeadline(title) {
  */
 function formatOneParagraphBrief(text) {
   if (!text) return 'Key facts, trigger developments, and verifiable data are being compiled from verified primary sources and publisher disclosures for this story.';
-  // Strip any pipeline ASCII headers or section markers
+  // Strip any pipeline ASCII headers, markdown headings, or section markers
   let cleaned = text
     .replace(/ESTD NEWS INTELLIGENCE[^\n]*\n[=]+\n.*?Canonical Reference:[^\n]*\n/gis, '')
     .replace(/1\.\s*EXECUTIVE BRIEF\s*[-]+\s*/i, '')
+    .replace(/^#{1,4}\s+[^\n]+\n?/gm, ' ')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/(\r\n|\n|\r)+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -839,7 +954,12 @@ function formatOneParagraphBrief(text) {
     return cleaned;
   }
   const truncated = words.slice(0, 100).join(' ');
-  const lastPeriod = truncated.lastIndexOf('.');
+  const lastPeriod = Math.max(
+    truncated.lastIndexOf('.'),
+    truncated.lastIndexOf('!'),
+    truncated.lastIndexOf('?'),
+    truncated.lastIndexOf('।')
+  );
   if (lastPeriod > 120) {
     return truncated.slice(0, lastPeriod + 1);
   }
@@ -1089,27 +1209,65 @@ export function parseStructuredArticleContent(
 
   const sourceText = isLegacyBoilerplate ? normalizedSummary : normalizedBody;
 
-  // 2. Parse Markdown headings (### Heading) and paragraphs while preserving 100% of real content
-  const introParagraphs = [];
+  // 2. Parse Markdown headings (### Heading), structured lists (1. / - / •), and paragraphs cleanly
+  const introBlocks = [];
   const parsedSections = [];
   let currentSection = null;
 
-  const pushParagraphs = (targetArr, blockText) => {
+  const appendListItem = (targetBlocks, ordered, itemNum, itemText) => {
+    const cleanItem = (itemText || '').replace(/\s+/g, ' ').trim();
+    if (!cleanItem || cleanItem.length < 4) return;
+    const lastBlock = targetBlocks[targetBlocks.length - 1];
+    if (lastBlock && lastBlock.type === 'list' && lastBlock.ordered === ordered) {
+      lastBlock.items.push({ num: itemNum, text: cleanItem });
+    } else {
+      targetBlocks.push({
+        type: 'list',
+        ordered,
+        items: [{ num: itemNum, text: cleanItem }],
+      });
+    }
+  };
+
+  const pushProseBlocks = (targetBlocks, blockText) => {
     const cleaned = blockText.replace(/\s+/g, ' ').trim();
-    if (!cleaned || cleaned.length <= 15 || cleaned.startsWith('•')) return;
-    // If a single unformatted blob is very long (>520 chars), split cleanly into readable 2-3 sentence paragraphs
-    if (cleaned.length > 520) {
-      const sents = cleaned.split(/(?<=[.!?])\s+(?=[A-Z0-9"“‘'])/);
-      if (sents.length >= 4) {
-        for (let i = 0; i < sents.length; i += 3) {
-          const chunk = sents.slice(i, i + 3).join(' ').trim();
-          if (chunk.length > 20) targetArr.push(chunk);
+    if (!cleaned || cleaned.length <= 15) return;
+
+    // Detect inline numbered list sequences (e.g. "Intro: 1. First... 2. Second...")
+    if (/(?:^|\s)1\.\s+\S+.*\s2\.\s+\S+/.test(cleaned)) {
+      const inlineMatches = [...cleaned.matchAll(/(?:^|\s)(\d{1,2})\.\s+(?=[A-Z0-9"“‘'\u0900-\u0D7F*])/gu)];
+      if (inlineMatches.length >= 2 && inlineMatches[0][1] === '1') {
+        const firstIdx = inlineMatches[0].index;
+        const introPart = cleaned.slice(0, firstIdx).trim();
+        if (introPart.length > 15) {
+          targetBlocks.push({ type: 'paragraph', text: introPart });
+        }
+        for (let i = 0; i < inlineMatches.length; i++) {
+          const start = inlineMatches[i].index + inlineMatches[i][0].length;
+          const end = i + 1 < inlineMatches.length ? inlineMatches[i + 1].index : cleaned.length;
+          const itemBody = cleaned.slice(start, end).trim();
+          appendListItem(targetBlocks, true, inlineMatches[i][1], itemBody);
         }
         return;
       }
     }
-    targetArr.push(cleaned);
+
+    // Split long unformatted blobs (>380 chars) into crisp 2-3 sentence paragraphs across all scripts
+    if (cleaned.length > 380) {
+      const sents = splitIntoSentences(cleaned);
+      if (sents.length >= 3) {
+        const step = sents.length >= 6 ? 3 : 2;
+        for (let i = 0; i < sents.length; i += step) {
+          const chunk = sents.slice(i, i + step).join(' ').trim();
+          if (chunk.length > 18) targetBlocks.push({ type: 'paragraph', text: chunk });
+        }
+        return;
+      }
+    }
+    targetBlocks.push({ type: 'paragraph', text: cleaned });
   };
+
+  const getTargetBlocks = () => (currentSection ? currentSection.blocks : introBlocks);
 
   if (sourceText) {
     const blocks = sourceText.split(/\n\s*\n/);
@@ -1121,89 +1279,157 @@ export function parseStructuredArticleContent(
       if (lines.length === 0) continue;
 
       let buffer = [];
+      const flushBuffer = () => {
+        if (buffer.length > 0) {
+          pushProseBlocks(getTargetBlocks(), buffer.join(' '));
+          buffer = [];
+        }
+      };
+
       for (const line of lines) {
         const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
         if (headingMatch) {
-          if (buffer.length > 0) {
-            const target = currentSection ? currentSection.paragraphs : introParagraphs;
-            pushParagraphs(target, buffer.join(' '));
-            buffer = [];
-          }
+          flushBuffer();
           const headingTitle = headingMatch[1].replace(/\*+/g, '').trim();
           if (headingTitle) {
-            currentSection = { heading: headingTitle, paragraphs: [] };
+            currentSection = { heading: headingTitle, blocks: [], paragraphs: [] };
             parsedSections.push(currentSection);
           }
-        } else {
-          buffer.push(line.replace(/^\*\*([^*]+)\*\*:?\s*/, '$1: '));
+          continue;
         }
+
+        const orderedMatch = line.match(/^(\d{1,2})[.)]\s+(.+)$/);
+        if (orderedMatch) {
+          flushBuffer();
+          appendListItem(getTargetBlocks(), true, orderedMatch[1], orderedMatch[2]);
+          continue;
+        }
+
+        const bulletMatch = line.match(/^(?:[-*•–—])\s+(.+)$/);
+        if (bulletMatch) {
+          flushBuffer();
+          appendListItem(getTargetBlocks(), false, null, bulletMatch[1]);
+          continue;
+        }
+
+        buffer.push(line);
       }
-      if (buffer.length > 0) {
-        const target = currentSection ? currentSection.paragraphs : introParagraphs;
-        pushParagraphs(target, buffer.join(' '));
-      }
+      flushBuffer();
     }
   }
 
-  // Remove any empty heading sections
-  const nonEmptySections = parsedSections.filter((s) => s.paragraphs.length > 0);
+  const blocksToPlainParagraphs = (blocks = []) =>
+    blocks.flatMap((b) =>
+      b.type === 'list'
+        ? b.items.map((it) => (b.ordered && it.num ? `${it.num}. ${it.text}` : `• ${it.text}`))
+        : [b.text]
+    );
+
+  // Sync plain paragraphs array on each section and drop empty sections
+  for (const sec of parsedSections) {
+    sec.paragraphs = blocksToPlainParagraphs(sec.blocks);
+  }
+  const nonEmptySections = parsedSections.filter((s) => s.blocks.length > 0);
 
   let leadParagraph = '';
   let sections = [];
   let allBodyParagraphs = [];
 
   if (nonEmptySections.length > 0) {
-    if (introParagraphs.length > 0) {
-      leadParagraph = introParagraphs[0];
-      if (introParagraphs.length > 1) {
+    if (introBlocks.length > 0) {
+      const firstParaIdx = introBlocks.findIndex((b) => b.type === 'paragraph');
+      if (firstParaIdx === 0) {
+        leadParagraph = introBlocks[0].text;
+        const remainingIntro = introBlocks.slice(1);
+        if (remainingIntro.length > 0) {
+          sections.push({
+            heading: 'Overview',
+            blocks: remainingIntro,
+            paragraphs: blocksToPlainParagraphs(remainingIntro),
+          });
+        }
+      } else {
+        leadParagraph = normalizedSummary || cleanTitle;
         sections.push({
           heading: 'Overview',
-          paragraphs: introParagraphs.slice(1),
+          blocks: introBlocks,
+          paragraphs: blocksToPlainParagraphs(introBlocks),
         });
       }
       sections.push(...nonEmptySections);
     } else {
       // Article starts directly with a ### Heading: promote its opening paragraph to drop-cap lead
       const firstSec = nonEmptySections[0];
-      leadParagraph = firstSec.paragraphs[0] || normalizedSummary || cleanTitle;
-      if (firstSec.paragraphs.length > 1) {
-        sections.push({
-          heading: firstSec.heading,
-          paragraphs: firstSec.paragraphs.slice(1),
-        });
+      if (firstSec.blocks[0]?.type === 'paragraph') {
+        leadParagraph = firstSec.blocks[0].text;
+        const remainingBlocks = firstSec.blocks.slice(1);
+        if (remainingBlocks.length > 0) {
+          sections.push({
+            heading: firstSec.heading,
+            blocks: remainingBlocks,
+            paragraphs: blocksToPlainParagraphs(remainingBlocks),
+          });
+        }
+      } else {
+        leadParagraph = normalizedSummary || cleanTitle;
+        sections.push(firstSec);
       }
       sections.push(...nonEmptySections.slice(1));
     }
     allBodyParagraphs = [leadParagraph, ...sections.flatMap((s) => s.paragraphs)].filter(Boolean);
-  } else if (introParagraphs.length > 0) {
-    leadParagraph = introParagraphs[0];
-    const rest = introParagraphs.slice(1);
-    if (rest.length > 0) {
-      // Group plain paragraphs cleanly into readable thematic blocks without fake filler
-      if (rest.length >= 4) {
-        const mid = Math.ceil(rest.length / 2);
-        sections = [
-          { heading: 'Full Report', paragraphs: rest.slice(0, mid) },
-          { heading: 'Key Details & Context', paragraphs: rest.slice(mid) },
-        ];
-      } else {
-        sections = [{ heading: 'Full Report', paragraphs: rest }];
+  } else if (introBlocks.length > 0) {
+    if (introBlocks[0]?.type === 'paragraph') {
+      leadParagraph = introBlocks[0].text;
+      let restBlocks = introBlocks.slice(1);
+      // If single unsplit paragraph is still long, split lead & body evenly
+      if (restBlocks.length === 0 && leadParagraph.length > 360) {
+        const leadSents = splitIntoSentences(leadParagraph);
+        if (leadSents.length >= 3) {
+          leadParagraph = leadSents.slice(0, 2).join(' ');
+          const tailSents = leadSents.slice(2);
+          for (let i = 0; i < tailSents.length; i += 2) {
+            restBlocks.push({ type: 'paragraph', text: tailSents.slice(i, i + 2).join(' ') });
+          }
+        }
       }
+      if (restBlocks.length > 0) {
+        if (restBlocks.length >= 6) {
+          const third = Math.ceil(restBlocks.length / 3);
+          const slices = [
+            { heading: 'Full Report', blocks: restBlocks.slice(0, third) },
+            { heading: 'Key Details & Context', blocks: restBlocks.slice(third, third * 2) },
+            { heading: 'Broader Outlook', blocks: restBlocks.slice(third * 2) },
+          ];
+          sections = slices
+            .filter((sec) => sec.blocks.length > 0)
+            .map((sec) => ({ ...sec, paragraphs: blocksToPlainParagraphs(sec.blocks) }));
+        } else if (restBlocks.length >= 3) {
+          const mid = Math.ceil(restBlocks.length / 2);
+          sections = [
+            { heading: 'Full Report', blocks: restBlocks.slice(0, mid), paragraphs: blocksToPlainParagraphs(restBlocks.slice(0, mid)) },
+            { heading: 'Key Details & Context', blocks: restBlocks.slice(mid), paragraphs: blocksToPlainParagraphs(restBlocks.slice(mid)) },
+          ];
+        } else {
+          sections = [{ heading: 'Full Report', blocks: restBlocks, paragraphs: blocksToPlainParagraphs(restBlocks) }];
+        }
+      }
+      allBodyParagraphs = [leadParagraph, ...blocksToPlainParagraphs(restBlocks)].filter(Boolean);
+    } else {
+      leadParagraph = normalizedSummary || cleanTitle;
+      sections = [{ heading: 'Full Report', blocks: introBlocks, paragraphs: blocksToPlainParagraphs(introBlocks) }];
+      allBodyParagraphs = [leadParagraph, ...blocksToPlainParagraphs(introBlocks)].filter(Boolean);
     }
-    allBodyParagraphs = [leadParagraph, ...rest].filter(Boolean);
   } else {
     leadParagraph = normalizedSummary || cleanTitle;
     allBodyParagraphs = leadParagraph ? [leadParagraph] : [];
   }
 
-  // 3. Extract factual sentences for ground-truth TL;DR, Key Quote, and Takeaways
-  const allSentences = allBodyParagraphs
-    .join(' ')
-    .split(/(?<=[.!?])\s+/)
+  // 3. Extract factual sentences for ground-truth TL;DR, Key Quote, and Takeaways across all scripts
+  const allSentences = splitIntoSentences(allBodyParagraphs.join(' '))
     .map((s) => s.replace(/\s+/g, ' ').trim())
-    .filter((s) => s.length >= 35 && s.length <= 320 && !/^https?:\/\//i.test(s));
+    .filter((s) => s.length >= 25 && !/^https?:\/\//i.test(s));
 
-  // 4. TL;DR ("The Big Picture at a Glance"): prefer backend Step 7 tldr, else extract from real article sections/sentences
+  // 4. TL;DR ("The Big Picture at a Glance"): prefer backend Step 7 tldr, else extract 3 concise capsules
   let tldr = [];
   if (Array.isArray(ent.tldr) && ent.tldr.length > 0) {
     tldr = ent.tldr
@@ -1212,7 +1438,7 @@ export function parseStructuredArticleContent(
       .map((item, i) => ({
         icon: item.icon || ['⚡', '📌', '🔍'][i] || '⚡',
         title: item.title || 'Key Point',
-        text: item.text || '',
+        text: truncateAtSentenceOrWord(item.text || '', 220),
       }));
   } else {
     const usedSentences = new Set();
@@ -1223,19 +1449,16 @@ export function parseStructuredArticleContent(
       for (const s of pool) {
         if (!usedSentences.has(s)) {
           usedSentences.add(s);
-          return s;
+          return truncateAtSentenceOrWord(s, 200);
         }
       }
       return null;
     };
 
     const icons = ['⚡', '📌', '🔍'];
-    const leadSents = (leadParagraph || '')
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 30);
+    const leadSents = splitIntoSentences(leadParagraph).filter((s) => s.length >= 25);
 
-    const card1Text = pickSentence(leadSents.length > 0 ? leadSents : allSentences) || leadParagraph;
+    const card1Text = pickSentence(leadSents.length > 0 ? leadSents : allSentences) || truncateAtSentenceOrWord(leadParagraph, 200);
     if (card1Text) {
       tldr.push({
         icon: icons[0],
@@ -1245,10 +1468,7 @@ export function parseStructuredArticleContent(
     }
 
     const midSection = sections[0]?.paragraphs?.join(' ') || '';
-    const midSents = midSection
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 35 && s.length <= 280);
+    const midSents = splitIntoSentences(midSection).filter((s) => s.length >= 25);
     const card2Text = pickSentence(midSents.length > 0 ? midSents : allSentences, true);
     if (card2Text) {
       tldr.push({
@@ -1260,10 +1480,7 @@ export function parseStructuredArticleContent(
 
     const lateSection =
       (sections.length > 1 ? sections[sections.length - 1]?.paragraphs?.join(' ') : '') || '';
-    const lateSents = lateSection
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 35 && s.length <= 280);
+    const lateSents = splitIntoSentences(lateSection).filter((s) => s.length >= 25);
     const card3Text = pickSentence(lateSents.length > 0 ? lateSents : [...allSentences].reverse(), true);
     if (card3Text) {
       tldr.push({
@@ -1276,16 +1493,16 @@ export function parseStructuredArticleContent(
     }
   }
 
-  // 5. Key Quote / Highlight: prefer backend key_quote, else real direct quote or highest-signal factual sentence
+  // 5. Key Quote / Highlight: prefer backend key_quote, else real direct quote or highest-signal concise sentence
   let pullQuote = { quote: '', author: cleanSource };
   if (ent.key_quote && String(ent.key_quote).trim().length >= 20) {
     pullQuote = {
-      quote: String(ent.key_quote).replace(/^["“]+|["”]+$/g, '').trim(),
+      quote: truncateAtSentenceOrWord(String(ent.key_quote).replace(/^["“]+|["”]+$/g, '').trim(), 240),
       author: ent.key_quote_author || cleanSource,
     };
   } else {
     const fullTextJoined = allBodyParagraphs.join(' ');
-    const directQuoteMatch = fullTextJoined.match(/[“"]([^"”]{40,220})[”"]/);
+    const directQuoteMatch = fullTextJoined.match(/[“"]([^"”]{35,220})[”"]/);
     if (directQuoteMatch && directQuoteMatch[1]) {
       pullQuote = {
         quote: directQuoteMatch[1].trim(),
@@ -1293,12 +1510,17 @@ export function parseStructuredArticleContent(
       };
     } else if (allSentences.length > 0) {
       const scored = [...allSentences].sort((a, b) => {
-        const aScore = (/\d/.test(a) ? 3 : 0) + (a.length >= 70 && a.length <= 200 ? 2 : 0);
-        const bScore = (/\d/.test(b) ? 3 : 0) + (b.length >= 70 && b.length <= 200 ? 2 : 0);
+        const aScore = (/\d/.test(a) ? 3 : 0) + (a.length >= 60 && a.length <= 210 ? 2 : 0);
+        const bScore = (/\d/.test(b) ? 3 : 0) + (b.length >= 60 && b.length <= 210 ? 2 : 0);
         return bScore - aScore;
       });
       pullQuote = {
-        quote: scored[0],
+        quote: truncateAtSentenceOrWord(scored[0], 210),
+        author: cleanSource,
+      };
+    } else if (leadParagraph) {
+      pullQuote = {
+        quote: truncateAtSentenceOrWord(leadParagraph, 210),
         author: cleanSource,
       };
     }
@@ -1334,10 +1556,13 @@ export function parseStructuredArticleContent(
     entities = Array.from(extracted).slice(0, 7);
   }
 
-  // 7. Bottom Line Takeaways: prefer backend takeaways, else extract distinct factual sentences
+  // 7. Bottom Line Takeaways: prefer backend takeaways, else extract distinct concise factual sentences
   let takeaways = [];
   if (Array.isArray(ent.takeaways) && ent.takeaways.length > 0) {
-    takeaways = ent.takeaways.filter((t) => t && String(t).trim().length > 10).slice(0, 4);
+    takeaways = ent.takeaways
+      .filter((t) => t && String(t).trim().length > 10)
+      .slice(0, 4)
+      .map((t) => truncateAtSentenceOrWord(String(t), 220));
   } else if (allSentences.length > 0) {
     const picked = [];
     const seen = new Set();
@@ -1352,21 +1577,22 @@ export function parseStructuredArticleContent(
       const sent = allSentences[idx];
       if (sent && !seen.has(sent)) {
         seen.add(sent);
-        picked.push(sent);
+        picked.push(truncateAtSentenceOrWord(sent, 210));
       }
       if (picked.length >= 3) break;
     }
     takeaways = picked;
   }
 
-  // 8. Accurate word count & read time based on actual displayed article text
+  // 8. Accurate Unicode-aware word count & read time based on actual displayed article text
   const allText = [
     leadParagraph,
     ...sections.flatMap((s) => s.paragraphs),
   ]
     .filter(Boolean)
-    .join(' ');
-  const wordCount = (allText.match(/\b\w+\b/g) || []).length;
+    .join(' ')
+    .trim();
+  const wordCount = allText ? allText.split(/\s+/).filter(Boolean).length : 0;
   const readMinutes = Math.max(1, Math.ceil(wordCount / 200));
 
   return {
@@ -1630,25 +1856,40 @@ const PERSPECTIVE_THUMBNAILS = {
   ],
 };
 /**
- * Optimizes an image URL for high performance and fast rendering.
- * Automatically converts bulky Unsplash and external news images to lightweight, responsive WebP dimensions.
+ * Normalizes an image URL for fast direct loading and maximum browser cache reuse.
+ * - Unwraps any legacy wsrv.nl proxy URLs back to their fast direct publisher origin.
+ * - Normalizes Unsplash URLs to a single crisp, WebP/AVIF-enabled canonical size (w=800)
+ *   so cards, heroes, carousels, and detail views share the exact same cached image.
+ * - Returns direct publisher CDN URLs directly without slow third-party proxy hops.
  */
-export function optimizeImageUrl(url, width = 420) {
+export function optimizeImageUrl(url) {
   if (!url || typeof url !== 'string') return '';
-  const trimmed = url.trim();
+  let trimmed = url.trim();
+  if (!trimmed) return '';
   if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+
+  // Unwrap legacy wsrv.nl proxy URLs so direct publisher CDNs serve at full speed
+  if (trimmed.includes('wsrv.nl')) {
+    try {
+      const parsed = new URL(trimmed);
+      const inner = parsed.searchParams.get('url');
+      if (inner) {
+        trimmed = inner.trim();
+      }
+    } catch {}
+  }
 
   if (trimmed.includes('images.unsplash.com')) {
     let clean = trimmed;
     if (/w=\d+/.test(clean)) {
-      clean = clean.replace(/w=\d+/, `w=${width}`);
+      clean = clean.replace(/w=\d+/, 'w=800');
     } else {
-      clean += (clean.includes('?') ? '&' : '?') + `w=${width}`;
+      clean += (clean.includes('?') ? '&' : '?') + 'w=800';
     }
     if (/q=\d+/.test(clean)) {
-      clean = clean.replace(/q=\d+/, 'q=70');
+      clean = clean.replace(/q=\d+/, 'q=75');
     } else {
-      clean += '&q=70';
+      clean += '&q=75';
     }
     if (!clean.includes('auto=format')) {
       clean += '&auto=format';
@@ -1657,17 +1898,6 @@ export function optimizeImageUrl(url, width = 420) {
       clean += '&fit=crop';
     }
     return clean;
-  }
-
-  // Route heavy external publisher images through global Cloudflare-backed WebP proxy wsrv.nl
-  // Saves 70-90% bandwidth, guarantees WebP format, and resizes to exact requested width
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    if (trimmed.includes('wsrv.nl')) {
-      return /([?&])w=\d+/.test(trimmed)
-        ? trimmed.replace(/([?&])w=\d+/, `$1w=${width}`)
-        : `${trimmed}&w=${width}`;
-    }
-    return `https://wsrv.nl/?url=${encodeURIComponent(trimmed)}&w=${width}&q=70&output=webp&we=1`;
   }
 
   return trimmed;

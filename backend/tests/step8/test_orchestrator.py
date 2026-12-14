@@ -8,15 +8,15 @@ from backend.database.models.category import Category
 from backend.database.models.google_document_record import DocumentStatus, GoogleDocumentRecord
 from backend.database.models.news_article import NewsArticle
 from backend.step7_content_generation.schemas.generated_news import GeneratedNews
-from backend.step8_gdrive_output.exceptions import (
+from backend.google_drive_legacy.exceptions import (
     ArticleIneligibleForOutputError,
     DocumentCreationError,
     GoogleDriveAPIError,
     InvalidStep8CategoryError,
 )
-from backend.step8_gdrive_output.services.folder_resolver import DriveFolderResolver
-from backend.step8_gdrive_output.services.gdrive_service import GoogleDriveService
-from backend.step8_gdrive_output.services.orchestrator import Step8Orchestrator
+from backend.google_drive_legacy.services.folder_resolver import DriveFolderResolver
+from backend.google_drive_legacy.services.gdrive_service import GoogleDriveService
+from backend.google_drive_legacy.services.orchestrator import Step8Orchestrator
 
 
 class TestStep8Orchestrator:

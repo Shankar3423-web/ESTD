@@ -18,12 +18,51 @@ import { CATEGORIES } from '../constants/taxonomy';
 import { useFollowedCategories } from '../utils/followedCategories';
 
 function getInitialFeedCache() {
-  const cached = getCachedStories({ limit: 150 });
+  const cached = getCachedStories({ limit: 200 });
   if (Array.isArray(cached) && cached.length > 0) {
     const uniqueCats = new Set(cached.map((s) => s.category));
     if (uniqueCats.size >= 4) return cached;
   }
   return [];
+}
+
+function buildFeedSignature(list) {
+  if (!Array.isArray(list) || list.length === 0) return '0';
+  return `${list.length}|${list
+    .slice(0, 25)
+    .map((s) => `${s.id}:${s.aiStatus || ''}:${s.headline || ''}`)
+    .join(',')}`;
+}
+
+function interleaveNewestStories(allStories) {
+  if (!Array.isArray(allStories) || allStories.length === 0) return [];
+  const byCat = {};
+  for (const s of allStories) {
+    const cat = s.category || 'General';
+    if (!byCat[cat]) byCat[cat] = [];
+    byCat[cat].push(s);
+  }
+
+  const categories = Object.keys(byCat);
+  for (const cat of categories) {
+    byCat[cat].sort((a, b) => {
+      const ta = Date.parse(a?.createdAt || a?.ingestedAt || a?.publishedAt || 0) || 0;
+      const tb = Date.parse(b?.createdAt || b?.ingestedAt || b?.publishedAt || 0) || 0;
+      if (tb !== ta) return tb - ta;
+      return (Number(b?.id) || 0) - (Number(a?.id) || 0);
+    });
+  }
+
+  const mixed = [];
+  const maxCount = Math.max(...categories.map((c) => byCat[c].length), 0);
+  for (let i = 0; i < maxCount; i++) {
+    for (const cat of categories) {
+      if (i < byCat[cat].length) {
+        mixed.push(byCat[cat][i]);
+      }
+    }
+  }
+  return mixed.length > 0 ? mixed : allStories;
 }
 
 export default function HomePage({
@@ -107,39 +146,24 @@ export default function HomePage({
 
   useEffect(() => {
     let isMounted = true;
-    async function loadFeed() {
+    let lastFetchedAt = 0;
+    const hadInitialCache = stories.length > 0;
+
+    async function loadFeed(forceRefresh = false) {
       // Only set loading true if we don't already have cached stories (prevents blank screen flashes)
-      if (stories.length === 0) {
+      if (!forceRefresh && stories.length === 0) {
         setLoading(true);
       }
       setError(null);
       try {
+        lastFetchedAt = Date.now();
         if (selectedCategory === 'All') {
-          // Ultra-fast single query with in-memory caching across all 5 categories
-          const allStories = await fetchStories({ limit: 150 });
-
-          // Interleave category stories 1-by-1 in pure memory (0.01ms) for balanced diversity
-          const byCat = {};
-          for (const s of allStories) {
-            const cat = s.category || 'General';
-            if (!byCat[cat]) byCat[cat] = [];
-            byCat[cat].push(s);
-          }
-
-          const categories = Object.keys(byCat);
-          const mixed = [];
-          const maxCount = Math.max(...categories.map((c) => byCat[c].length), 0);
-          for (let i = 0; i < maxCount; i++) {
-            for (const cat of categories) {
-              if (i < byCat[cat].length) {
-                mixed.push(byCat[cat][i]);
-              }
-            }
-          }
-
-          const finalStories = mixed.length > 0 ? mixed : allStories;
-          if (isMounted) {
-            setStories(finalStories);
+          const allStories = await fetchStories({ limit: 200, forceRefresh });
+          const finalStories = interleaveNewestStories(allStories);
+          if (isMounted && finalStories.length > 0) {
+            setStories((prev) =>
+              buildFeedSignature(prev) === buildFeedSignature(finalStories) ? prev : finalStories
+            );
             try {
               window.dispatchEvent(
                 new CustomEvent('estd:feed-updated', { detail: finalStories.slice(0, 12) })
@@ -150,10 +174,13 @@ export default function HomePage({
           // Specific category filtered feed
           const data = await fetchStories({
             category: selectedCategory,
-            limit: 50,
+            limit: 200,
+            forceRefresh,
           });
-          if (isMounted) {
-            setStories(data);
+          if (isMounted && data.length > 0) {
+            setStories((prev) =>
+              buildFeedSignature(prev) === buildFeedSignature(data) ? prev : data
+            );
           }
         }
       } catch (err) {
@@ -163,10 +190,27 @@ export default function HomePage({
       }
     }
 
-    loadFeed();
+    // If initial render used localStorage cache, immediately force-refresh so newly scraped articles replace stale cache
+    loadFeed(hadInitialCache);
+
+    // Poll every 60s while tab is visible so newly scraped/generated pipeline articles appear within ~1-2 minutes
+    const pollInterval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        loadFeed(true);
+      }
+    }, 60000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 45000) {
+        loadFeed(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isMounted = false;
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [selectedCategory, refreshTick]);
 
@@ -316,7 +360,7 @@ export default function HomePage({
             </div>
 
             <div className="daily-pack-cards-grid">
-              {stories.slice(0, 6).map((story) => (
+              {stories.slice(0, 6).map((story, idx) => (
                 <StoryCard
                   key={story.id}
                   story={story}
@@ -326,6 +370,7 @@ export default function HomePage({
                   onToggleWatchLater={onToggleWatchLater}
                   isWatchLater={watchLaterIdSet.has(String(story.id))}
                   onWatchVideo={() => handleOpenVideoModal(story)}
+                  priority={idx < 6}
                 />
               ))}
             </div>

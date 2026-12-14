@@ -140,7 +140,12 @@ class MCPGenerationService:
         start_time = time.monotonic()
         art_id = request.article_id
 
-        model_name = getattr(self.generation_service.settings, "gemini_model", "gemini-2.5-flash")
+        has_claude_fn = getattr(self.generation_service.settings, "has_anthropic_api_key", None)
+        if callable(has_claude_fn) and has_claude_fn() is True:
+            default_model = getattr(self.generation_service.settings, "anthropic_model", "claude-haiku-5-5")
+        else:
+            default_model = getattr(self.generation_service.settings, "gemini_model", "gemini-2.5-flash")
+        model_name = getattr(self.generation_service, "last_model_used", None) or default_model
         if not isinstance(model_name, str):
             model_name = getattr(model_name, "_mock_name", "gemini-2.5-flash") or "gemini-2.5-flash"
         model_str = str(model_name)
@@ -181,16 +186,16 @@ class MCPGenerationService:
         self._generated_articles_cache[art_id] = generated
         elapsed_ms = (time.monotonic() - start_time) * 1000
 
-        model_name = getattr(self.generation_service.settings, "gemini_model", "gemini-2.5-flash")
-        if not isinstance(model_name, str):
-            model_name = getattr(model_name, "_mock_name", "gemini-2.5-flash") or "gemini-2.5-flash"
+        used_model = getattr(self.generation_service, "last_model_used", None) or model_str
+        if not isinstance(used_model, str):
+            used_model = getattr(used_model, "_mock_name", model_str) or model_str
 
         return GenerationResponse(
             success=True,
             article_id=art_id,
             data=generated,
             generation_time_ms=round(elapsed_ms, 2),
-            model_used=str(model_name),
+            model_used=str(used_model),
         )
 
     def list_eligible_articles(
@@ -229,7 +234,9 @@ class MCPGenerationService:
             url 
         FROM news_articles 
         WHERE {where_sql}
-        ORDER BY id ASC 
+        ORDER BY
+            CASE WHEN qa_status IN ('PUBLISHED', 'FAILED', 'DRAFT') THEN 0 ELSE 1 END ASC,
+            id DESC
         LIMIT {limit_val};
         """
         logger.info(f"Listing eligible articles via MCP (limit={limit_val})...")

@@ -38,7 +38,8 @@ class Settings(BaseSettings):
     enable_backblaze_backup: bool = Field(default=False, alias="ENABLE_BACKBLAZE_BACKUP")
     enable_scheduler: bool = Field(default=False, alias="ENABLE_SCHEDULER")
     scheduler_interval_hours: int = Field(default=2, alias="SCHEDULER_INTERVAL_HOURS")
-    scheduler_articles_per_category: int = Field(default=3, alias="SCHEDULER_ARTICLES_PER_CATEGORY")
+    scheduler_articles_per_category: int = Field(default=5, alias="SCHEDULER_ARTICLES_PER_CATEGORY")
+    step7_max_per_run: int = Field(default=25, alias="STEP7_MAX_PER_RUN", ge=1, le=100)
 
     # Backblaze B2 Cloud Storage Configuration (Replaces Google Drive)
     b2_key_id: Optional[SecretStr] = Field(default=None, alias="B2_KEY_ID")

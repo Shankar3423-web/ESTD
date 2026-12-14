@@ -4,7 +4,7 @@ import pytest
 
 from backend.common.constants.categories import ESTDCategory
 from backend.step7_content_generation.schemas.generated_news import GeneratedNews
-from backend.step8_gdrive_output.services.document_formatter import DocumentFormatter
+from backend.google_drive_legacy.services.document_formatter import DocumentFormatter
 
 
 class TestDocumentFormatter:

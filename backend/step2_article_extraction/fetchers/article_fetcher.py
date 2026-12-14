@@ -47,29 +47,47 @@ class ArticleFetcher:
         validated_url = self.validator.validate_url(url)
         start_time = time.perf_counter()
 
-        headers = {
+        primary_headers = {
             "User-Agent": self.config.user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Referer": "https://www.google.com/",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "cross-site",
+            "Sec-Fetch-User": "?1",
+        }
+        fallback_headers = {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
+            "Cache-Control": "no-cache",
         }
 
         logger.info(f"[FETCHER] Fetching article webpage | url='{validated_url}'")
 
         try:
-            if self._external_client:
-                response = await self._external_client.get(
-                    validated_url,
-                    headers=headers,
-                    follow_redirects=True,
-                    timeout=self.config.fetch_timeout_seconds,
-                )
-            else:
+            async def _do_get(req_headers: dict) -> httpx.Response:
+                if self._external_client:
+                    return await self._external_client.get(
+                        validated_url,
+                        headers=req_headers,
+                        follow_redirects=True,
+                        timeout=self.config.fetch_timeout_seconds,
+                    )
                 async with httpx.AsyncClient(
                     timeout=self.config.fetch_timeout_seconds,
                     follow_redirects=True,
                     max_redirects=self.config.max_redirects,
                 ) as client:
-                    response = await client.get(validated_url, headers=headers)
+                    return await client.get(validated_url, headers=req_headers)
+
+            response = await _do_get(primary_headers)
+            if response.status_code == 403:
+                logger.info(f"[FETCHER] Retrying HTTP 403 with alternate browser profile | url='{validated_url}'")
+                response = await _do_get(fallback_headers)
 
             duration_ms = (time.perf_counter() - start_time) * 1000
 

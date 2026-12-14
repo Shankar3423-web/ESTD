@@ -5,6 +5,10 @@ from typing import List, Optional
 
 from backend.common.logging.logger import logger
 from backend.step1_source_collection.models.news_item import NewsItem
+from backend.step1_source_collection.services.url_resolver import (
+    is_google_news_redirect,
+    resolve_real_publisher_url,
+)
 from backend.step2_article_extraction.config import ExtractionConfig, extraction_config
 from backend.step2_article_extraction.exceptions.extraction_exceptions import (
     ExtractionException,
@@ -67,12 +71,23 @@ class ExtractionService:
             )
             return ExtractedArticle.from_existing_content(news_item, existing_content)
 
-        # 2. Scrape Required Path: Fetch HTML + Extract
-        logger.info(f"[EXTRACTION_SERVICE] Fetching full webpage article | url='{news_item.url}'")
+        # 2. Scrape Required Path: Resolve Google News redirects first, then Fetch HTML + Extract
+        target_url = news_item.url
+        if is_google_news_redirect(target_url):
+            resolved = await asyncio.to_thread(resolve_real_publisher_url, target_url)
+            if is_google_news_redirect(resolved):
+                logger.warning(f"[EXTRACTION_SERVICE] Unresolved Google News redirect skipped | url='{target_url}'")
+                return ExtractedArticle.from_failure(
+                    news_item,
+                    error_message="Unresolved Google News redirect URL (no direct publisher page).",
+                )
+            target_url = resolved
+
+        logger.info(f"[EXTRACTION_SERVICE] Fetching full webpage article | url='{target_url}'")
 
         try:
-            html = await self.fetcher.fetch_html(news_item.url)
-            extracted_data = self.extractor.extract(html, url=news_item.url)
+            html = await self.fetcher.fetch_html(target_url)
+            extracted_data = self.extractor.extract(html, url=target_url)
 
             duration_ms = (time.perf_counter() - start_time) * 1000
             logger.info(
@@ -84,7 +99,7 @@ class ExtractionService:
                 news_item=news_item,
                 content=extracted_data["content"],
                 title=extracted_data.get("title"),
-                canonical_url=extracted_data.get("canonical_url"),
+                canonical_url=extracted_data.get("canonical_url") or target_url,
                 author=extracted_data.get("author"),
                 published_at=extracted_data.get("published_at"),
                 image_url=extracted_data.get("image_url"),

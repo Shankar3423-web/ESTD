@@ -29,6 +29,7 @@ const StoryCard = memo(function StoryCard({
   onToggleWatchLater,
   isWatchLater = false,
   onWatchVideo,
+  priority = false,
 }) {
   const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
@@ -215,6 +216,7 @@ const StoryCard = memo(function StoryCard({
           subcategory={subcategoryName}
           className="story-media-img"
           size="card"
+          priority={priority}
         />
       </div>
 
@@ -328,11 +330,18 @@ function getSingleCompleteParagraph(text, title = '', category = '', subcategory
     return `${titleSentence} In latest developments reported across ${fallbackDomain} monitoring channels, key stakeholders reviewed operational milestones and verified disclosures. Official updates confirm continued momentum across primary initiatives.`;
   }
 
-  // Normalize line breaks and spaces into a continuous clean string
-  let cleaned = text.replace(/\r\n/g, ' ').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // Normalize line breaks, strip markdown headings/bolding, and collapse spaces
+  let cleaned = text
+    .replace(/#{1,4}\s+[^\n]+\n?/g, ' ')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\r\n/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/([।॥!?])([^\s"”’\)\],.])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  // Extract complete sentences
-  const sentences = (cleaned.match(/[^.!?]+[.!?]+(\s|$)/g) || [])
+  // Extract complete sentences across Latin and Indic scripts
+  const sentences = (cleaned.match(/[^.!?।॥]+[.!?।॥]+(\s|$)/g) || [])
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 

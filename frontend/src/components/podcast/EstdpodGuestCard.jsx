@@ -10,7 +10,7 @@ export default function EstdpodGuestCard({ episode, onSelect, index = 0 }) {
 
   const episodeNumber = String(index + 1).padStart(2, '0');
   const durationText = episode.duration || 'Full Episode';
-  const thumbnail = episode.thumbnail_url || `https://i.ytimg.com/vi/${episode.youtube_video_id}/maxresdefault.jpg`;
+  const thumbnail = episode.thumbnail_url || `https://i.ytimg.com/vi/${episode.youtube_video_id}/hqdefault.jpg`;
 
   return (
     <article
@@ -32,7 +32,9 @@ export default function EstdpodGuestCard({ episode, onSelect, index = 0 }) {
           src={thumbnail}
           alt={episode.title}
           className="estdpod-poster-image"
-          loading="lazy"
+          loading="eager"
+          decoding="async"
+          referrerPolicy="no-referrer"
           onError={(e) => {
             e.currentTarget.src = `https://i.ytimg.com/vi/${episode.youtube_video_id}/hqdefault.jpg`;
           }}

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.common.auth.security import verify_admin_api_key
 from backend.common.logging.logger import logger
+from backend.step7_content_generation.client.ai_router_client import AIRouterClient
 from backend.step7_content_generation.client.gemini_client import GeminiClient
 from backend.step7_content_generation.config.gemini_settings import (
     GeminiSettings,
@@ -12,6 +13,10 @@ from backend.step7_content_generation.config.gemini_settings import (
 )
 from backend.step7_content_generation.exceptions import (
     ArticleIneligibleError,
+    ClaudeAuthenticationError,
+    ClaudeBillingError,
+    ClaudeRateLimitError,
+    ClaudeTimeoutError,
     GeminiAuthenticationError,
     GeminiConfigurationError,
     GeminiModelError,
@@ -47,9 +52,9 @@ def get_gen_service() -> GenerationService:
     return GenerationService()
 
 
-def get_client() -> GeminiClient:
-    """Dependency provider for GeminiClient."""
-    return GeminiClient()
+def get_client() -> AIRouterClient:
+    """Dependency provider for unified multi-provider AIRouterClient."""
+    return AIRouterClient()
 
 
 @router.post(
@@ -76,17 +81,17 @@ def generate_article_news(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": exc.code, "message": exc.message},
         )
-    except GeminiAuthenticationError as exc:
+    except (GeminiAuthenticationError, ClaudeAuthenticationError, ClaudeBillingError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"code": exc.code, "message": exc.message},
         )
-    except GeminiRateLimitError as exc:
+    except (GeminiRateLimitError, ClaudeRateLimitError) as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={"code": exc.code, "message": exc.message},
         )
-    except GeminiTimeoutError as exc:
+    except (GeminiTimeoutError, ClaudeTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail={"code": exc.code, "message": exc.message},
@@ -127,17 +132,17 @@ def generate_direct_news(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": exc.code, "message": exc.message},
         )
-    except GeminiAuthenticationError as exc:
+    except (GeminiAuthenticationError, ClaudeAuthenticationError, ClaudeBillingError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"code": exc.code, "message": exc.message},
         )
-    except GeminiRateLimitError as exc:
+    except (GeminiRateLimitError, ClaudeRateLimitError) as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={"code": exc.code, "message": exc.message},
         )
-    except GeminiTimeoutError as exc:
+    except (GeminiTimeoutError, ClaudeTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail={"code": exc.code, "message": exc.message},
@@ -167,7 +172,7 @@ def list_eligible_articles(
     summary="Check Gemini AI configuration and API connectivity",
 )
 def check_gemini_health(
-    client: GeminiClient = Depends(get_client),
+    client: AIRouterClient = Depends(get_client),
     settings: GeminiSettings = Depends(get_gemini_settings),
 ) -> Dict[str, Any]:
     """Verify Gemini configuration and test minimal ping connectivity without exposing secrets."""

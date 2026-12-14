@@ -405,6 +405,7 @@ export default function FollowingStreamView({
               alt={leadStory.headline}
               category={leadStory.category}
               subcategory={leadStory.subcategory}
+              priority={true}
               style={{
                 width: '100%',
                 height: '100%',

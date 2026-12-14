@@ -2,9 +2,9 @@
 import pytest
 
 from backend.common.constants.categories import ESTDCategory
-from backend.step8_gdrive_output.config.gdrive_settings import FINAL_CATEGORIES
-from backend.step8_gdrive_output.exceptions import InvalidStep8CategoryError
-from backend.step8_gdrive_output.validators.eligibility_validator import validate_category
+from backend.google_drive_legacy.config.gdrive_settings import FINAL_CATEGORIES
+from backend.google_drive_legacy.exceptions import InvalidStep8CategoryError
+from backend.google_drive_legacy.validators.eligibility_validator import validate_category
 
 
 class TestStep8CategoryValidation:

@@ -140,9 +140,10 @@ export default function CategoryPage({
     setStories(filterStoriesBySubcategory(categoryStories, selectedSubcategory));
   }, [selectedSubcategory, categoryStories]);
 
-  // Fetch category stories with Stale-While-Revalidate: render cached instantly, revalidate silently
+  // Fetch category stories with Stale-While-Revalidate: render cached instantly, revalidate with full 200 stories
   useEffect(() => {
     let isMounted = true;
+    let lastFetchedAt = 0;
 
     // Instantly show cached category stories if available (no blank screen, no skeleton flash)
     const cached = getCachedStories({ category: canonicalName });
@@ -154,17 +155,22 @@ export default function CategoryPage({
       setLoading(true);
     }
 
-    async function loadCategoryFeed() {
+    async function loadCategoryFeed(forceRefresh = false) {
       setError(null);
+      lastFetchedAt = Date.now();
       try {
         const allCategoryData = await fetchStories({
           category: canonicalName,
-          limit: 100,
+          limit: 200,
+          forceRefresh,
         });
 
         if (isMounted && allCategoryData && allCategoryData.length > 0) {
-          setCategoryStories(allCategoryData);
-          setStories(filterStoriesBySubcategory(allCategoryData, selectedSubcategory));
+          setCategoryStories((prev) => {
+            const prevSig = `${prev.length}|${prev[0]?.id}:${prev[0]?.aiStatus}:${prev[0]?.headline}`;
+            const nextSig = `${allCategoryData.length}|${allCategoryData[0]?.id}:${allCategoryData[0]?.aiStatus}:${allCategoryData[0]?.headline}`;
+            return prevSig === nextSig ? prev : allCategoryData;
+          });
         }
       } catch (err) {
         if (isMounted && (!cached || cached.length === 0)) {
@@ -175,9 +181,26 @@ export default function CategoryPage({
       }
     }
 
-    loadCategoryFeed();
+    // Force-refresh when initial cache is smaller than 200 so full 200 category articles always load
+    loadCategoryFeed(cached.length > 0 && cached.length < 200);
+
+    const pollInterval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        loadCategoryFeed(true);
+      }
+    }, 60000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetchedAt >= 45000) {
+        loadCategoryFeed(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       isMounted = false;
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [canonicalName]);
 
@@ -350,7 +373,7 @@ export default function CategoryPage({
             </div>
 
             <div className="category-stories-grid category-squircle-grid">
-              {visibleSubsequentStories.map((story) => (
+              {visibleSubsequentStories.map((story, idx) => (
                 <StoryCard
                   key={story.id}
                   story={story}
@@ -361,6 +384,7 @@ export default function CategoryPage({
                   onToggleWatchLater={onToggleWatchLater}
                   onListen={onListen}
                   accentColor={accentColor}
+                  priority={idx < 6}
                 />
               ))}
             </div>

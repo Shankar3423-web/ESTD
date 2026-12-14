@@ -29,6 +29,7 @@ import VideoModalPlayer from './VideoModalPlayer';
 import { getCategoryMeta, slugify } from '../../constants/taxonomy';
 import { toggleStoryLike } from '../../api/estdApi';
 import { trackArticleRead } from '../../utils/readingHistory';
+import { preloadStoriesImages } from '../../utils/imageCache';
 
 /**
  * InshortsDeskReader: The High-Octane Desktop Inshorts-Style News Experience.
@@ -90,6 +91,15 @@ export default function InshortsDeskReader({
   const activeStory = !isEndOfPack
     ? dailyPack[currentIndex] || dailyPack[0] || null
     : dailyPack[totalStories - 1] || dailyPack[0] || null;
+
+  // Preload current + next 6 cards so keyboard/wheel navigation renders images in 0ms
+  useEffect(() => {
+    if (dailyPack.length === 0) return;
+    const lookahead = dailyPack.slice(currentIndex, currentIndex + 6);
+    if (lookahead.length > 0) {
+      preloadStoriesImages(lookahead, { priorityCount: lookahead.length });
+    }
+  }, [dailyPack, currentIndex]);
 
   // Stop audio voiceover
   const stopAudio = useCallback(() => {
@@ -658,6 +668,7 @@ export default function InshortsDeskReader({
               subcategory={activeStory.subcategory}
               className="inshorts-media-img"
               size="hero"
+              priority={true}
             />
 
             {/* Ambient Edge Glow */}

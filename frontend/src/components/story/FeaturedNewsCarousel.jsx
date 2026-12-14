@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import ImageWithFallback from '../common/ImageWithFallback';
 import { getCategoryMeta } from '../../constants/taxonomy';
+import { preloadStoriesImages } from '../../utils/imageCache';
 
 /**
  * FeaturedNewsCarousel — A horizontally scrollable hero carousel that displays
@@ -36,6 +37,12 @@ export default function FeaturedNewsCarousel({
   const featuredStories = useMemo_pickOnePerCategory(stories);
 
   const total = featuredStories.length;
+
+  useEffect(() => {
+    if (featuredStories.length > 0) {
+      preloadStoriesImages(featuredStories, { priorityCount: featuredStories.length });
+    }
+  }, [featuredStories]);
 
   // Auto-play every 5s
   const resetAutoPlay = useCallback(() => {

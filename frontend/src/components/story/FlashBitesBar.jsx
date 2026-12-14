@@ -143,6 +143,7 @@ export default function FlashBitesBar({ stories = [] }) {
                     subcategory={story.subcategory}
                     className="flash-ring-avatar"
                     size="thumb"
+                    priority={index < 8}
                   />
                 </div>
                 <span className="flash-ring-pulse-badge">

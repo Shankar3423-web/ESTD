@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import ImageWithFallback from '../common/ImageWithFallback';
 import { toggleStoryLike } from '../../api/estdApi';
+import { preloadStoriesImages } from '../../utils/imageCache';
 
 /**
  * Format timestamp into short relative or human-readable format.
@@ -48,6 +49,12 @@ export default function CategoryHeroCarousel({
   // Limit to top 4 to 5 most recent stories
   const heroStories = stories.slice(0, 5);
   const total = heroStories.length;
+
+  useEffect(() => {
+    if (heroStories.length > 0) {
+      preloadStoriesImages(heroStories, { priorityCount: heroStories.length });
+    }
+  }, [stories]);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [liked, setLiked] = useState(() => {

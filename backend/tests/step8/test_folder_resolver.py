@@ -2,10 +2,10 @@
 from unittest.mock import MagicMock
 import pytest
 
-from backend.step8_gdrive_output.config.gdrive_settings import FINAL_CATEGORIES, Step8Settings
-from backend.step8_gdrive_output.exceptions import InvalidStep8CategoryError
-from backend.step8_gdrive_output.services.folder_resolver import DriveFolderResolver
-from backend.step8_gdrive_output.services.gdrive_service import GoogleDriveService
+from backend.google_drive_legacy.config.gdrive_settings import FINAL_CATEGORIES, Step8Settings
+from backend.google_drive_legacy.exceptions import InvalidStep8CategoryError
+from backend.google_drive_legacy.services.folder_resolver import DriveFolderResolver
+from backend.google_drive_legacy.services.gdrive_service import GoogleDriveService
 
 
 class TestDriveFolderResolver:

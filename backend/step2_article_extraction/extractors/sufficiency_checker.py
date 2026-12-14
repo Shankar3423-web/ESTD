@@ -62,6 +62,11 @@ class SufficiencyChecker:
         # Check for truncation markers (e.g. NewsData.io "[+1500 chars]" or "... Read more")
         is_truncated = any(pattern.search(clean_text) for pattern in TRUNCATION_PATTERNS)
 
+        # Mid-sentence short RSS excerpts (< 600 chars without terminal punctuation) must trigger full scrape
+        if not is_truncated and char_count < 600:
+            if not re.search(r'[.!?।"”\'\)\]\u0964\u0965]$', clean_text):
+                is_truncated = True
+
         is_sufficient = meets_char_limit and meets_word_limit and not is_truncated
 
         logger.info(

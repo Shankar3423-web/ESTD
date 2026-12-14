@@ -27,10 +27,11 @@ from backend.pipeline.models import (
 )
 from backend.pipeline.orchestrator import pipeline_orchestrator
 from backend.step6_mcp.services.mcp_service import MCPService
+from backend.step7_content_generation.client.ai_router_client import AIRouterClient
 from backend.step7_content_generation.client.gemini_client import GeminiClient
 from backend.step7_content_generation.config.gemini_settings import get_gemini_settings
-from backend.step8_gdrive_output.services.folder_resolver import DriveFolderResolver
-from backend.step8_gdrive_output.services.gdrive_service import GoogleDriveService
+from backend.google_drive_legacy.services.folder_resolver import DriveFolderResolver
+from backend.google_drive_legacy.services.gdrive_service import GoogleDriveService
 from backend.step9_video_rail.services.video_service import get_cached_video_rail
 
 router = APIRouter(prefix="/pipeline", tags=["Pipeline Orchestration & Verification Dashboard"])
@@ -294,7 +295,7 @@ def _query_lightweight_card_items(
             )
         )
 
-    rows = query.order_by(NewsArticle.created_at.desc()).limit(limit).all()
+    rows = query.order_by(NewsArticle.created_at.desc(), NewsArticle.id.desc()).limit(limit).all()
     doc_records = _fetch_doc_map([r.id for r in rows], session)
     return [
         _build_card_item_from_fields(
@@ -326,7 +327,7 @@ def _query_lightweight_card_items(
 # In-memory fast cache for dashboard articles to reduce latency from remote PostgreSQL
 _DASHBOARD_ARTICLES_CACHE: dict = {}
 _UNIFIED_FEED_CACHE: dict = {"timestamp": 0.0, "items": []}
-_DASHBOARD_CACHE_TTL = 180.0  # seconds (3 minutes fast cache)
+_DASHBOARD_CACHE_TTL = 30.0  # seconds (fast 30s cache so newly scraped news appears promptly)
 
 # In-memory cache for article likes status
 _LIKES_CACHE: dict = {}
@@ -357,7 +358,7 @@ def list_dashboard_articles(
 ):
     """Fetch stored articles and their associated Google Document links for dashboard display."""
     if response:
-        response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+        response.headers["Cache-Control"] = "public, max-age=60, must-revalidate"
 
     now = time.time()
     clean_search = (search or "").strip()
@@ -420,7 +421,7 @@ def list_dashboard_articles(
                 )
             )
 
-        articles = query.order_by(NewsArticle.created_at.desc()).limit(limit).all()
+        articles = query.order_by(NewsArticle.created_at.desc(), NewsArticle.id.desc()).limit(limit).all()
         items = _build_article_card_items(articles, session, include_content=True)
 
     response_obj = ArticleListDashboardResponse(total=len(items), items=items)
@@ -584,9 +585,25 @@ def get_system_overview(response: Response, session: Session = Depends(get_db)):
         if latest_job_temp.metrics.failed > 0:
             failed_count += latest_job_temp.metrics.failed
 
+    active_primary_model = (
+        gemini_settings.anthropic_model
+        if gemini_settings.has_anthropic_api_key()
+        else (gemini_settings.groq_model if gemini_settings.has_groq_api_key() else gemini_settings.gemini_model)
+    )
+    any_ai_configured = (
+        gemini_settings.has_anthropic_api_key()
+        or gemini_settings.has_groq_api_key()
+        or gemini_settings.has_api_key()
+    )
     gemini_data = {
-        "status": "CONNECTED" if gemini_settings.has_api_key() else "NOT_CONFIGURED",
-        "model": gemini_settings.gemini_model,
+        "status": "CONNECTED" if any_ai_configured else "NOT_CONFIGURED",
+        "model": active_primary_model,
+        "provider_order": gemini_settings.get_provider_order(),
+        "fallback_models": {
+            "claude": gemini_settings.get_anthropic_models(),
+            "groq": gemini_settings.groq_model if gemini_settings.has_groq_api_key() else None,
+            "gemini": gemini_settings.gemini_model if gemini_settings.has_api_key() else None,
+        },
         "temperature": gemini_settings.gemini_temperature,
         "anti_hallucination": "PART G Source Grounding Gate Active",
         "generated": ai_gen_count,
@@ -766,8 +783,8 @@ def ask_estd_intelligence(
             fallback_query = fallback_query.filter(NewsArticle.category == cat)
         display_articles = fallback_query.order_by(NewsArticle.created_at.desc()).limit(8).all()
 
-    # Generate structured intelligence with Gemini
-    gemini_client = GeminiClient()
+    # Generate structured intelligence via unified AI router (Claude -> Groq -> Gemini)
+    gemini_client = AIRouterClient()
     synthesis: Optional[GeminiAskSynthesis] = None
 
     if has_local_matches:
@@ -851,7 +868,7 @@ Requirements:
         articles_count=len(matched_articles),
         articles=article_items,
         confidence_score=synthesis.confidence_score,
-        source_model="gemini-2.5-flash",
+        source_model=gemini_client.last_model_used or get_gemini_settings().anthropic_model,
         cached=False,
     )
 

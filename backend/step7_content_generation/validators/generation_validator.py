@@ -115,7 +115,8 @@ class GenerationValidator:
             return {t for t in tokens if t not in stop_words}
 
         source_words = extract_words(source_content)
-        if not source_words:
+        # Non-English articles (e.g. Hindi/Telugu) may contain very few ASCII tokens; skip ASCII-only overlap gate
+        if len(source_words) < 5:
             return
 
         gen_words = extract_words(f"{news.title} {news.summary} {news.content}")

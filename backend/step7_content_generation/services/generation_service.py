@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 from backend.common.constants.categories import ESTDCategory
 from backend.common.logging.logger import logger
+from backend.step7_content_generation.client.ai_router_client import AIRouterClient
 from backend.step7_content_generation.client.gemini_client import GeminiClient
 from backend.step7_content_generation.config.gemini_settings import (
     GeminiSettings,
@@ -74,12 +75,14 @@ class GenerationService:
     def __init__(
         self,
         settings: Optional[GeminiSettings] = None,
-        client: Optional[GeminiClient] = None,
+        client: Optional[AIRouterClient | GeminiClient] = None,
         validator: Optional[GenerationValidator] = None,
     ):
         self.settings = settings or get_gemini_settings()
-        self.client = client or GeminiClient(self.settings)
+        self.client = client or AIRouterClient(self.settings)
         self.validator = validator or GenerationValidator()
+        self.last_provider_used: Optional[str] = None
+        self.last_model_used: Optional[str] = None
 
     def generate_news(
         self,
@@ -118,9 +121,17 @@ class GenerationService:
         logger.info(
             f"Building generation prompt | category='{category}' | subcategory='{subcategory}' | title='{title[:40]}...' | source='{source_name}'"
         )
+        # Bound ultra-long papers/articles (>16k chars) cleanly at paragraph boundaries to fit API token limits
+        bounded_content = content or ""
+        if len(bounded_content) > 16000:
+            cutoff = bounded_content[:16000].rfind("\n\n")
+            if cutoff < 8000:
+                cutoff = 16000
+            bounded_content = bounded_content[:cutoff].strip()
+
         prompt = build_news_generation_prompt(
             title=title,
-            content=content,
+            content=bounded_content,
             category=category,
             source_name=source_name,
             source_url=source_url,
@@ -136,6 +147,8 @@ class GenerationService:
             prompt=prompt,
             response_schema=GeneratedNews,
         )
+        self.last_provider_used = getattr(self.client, "last_provider_used", None)
+        self.last_model_used = getattr(self.client, "last_model_used", None)
         elapsed_ms = (time.monotonic() - start_time) * 1000
         logger.info(f"AI content generated in {elapsed_ms:.1f}ms. Validating output...")
 
@@ -149,6 +162,8 @@ class GenerationService:
             generated.summary = _unescape_text(generated.summary)
         if getattr(generated, "source_name", None):
             generated.source_name = clean_source_display_name(generated.source_name, source_url)
+        if source_url and self.validator.validate_url(source_url.strip()):
+            generated.source_url = source_url.strip()
 
         # Authoritatively enforce runtime UTC timestamp (prevent LLM from hallucinating training-cutoff dates)
         from datetime import datetime, timezone
@@ -159,7 +174,7 @@ class GenerationService:
             news=generated,
             expected_category=category,
             expected_url=source_url,
-            source_content=content,
+            source_content=bounded_content,
         )
 
         logger.info(

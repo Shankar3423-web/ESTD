@@ -1,7 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Cpu, Film, TrendingUp, Compass, Trophy, GraduationCap, Newspaper } from 'lucide-react';
 import { getCategoryMeta } from '../../constants/taxonomy';
 import { getTopicFallbackImage, optimizeImageUrl } from '../../api/estdApi';
+import {
+  isImageLoaded,
+  isImageFailed,
+  markImageLoaded,
+  markImageFailed,
+} from '../../utils/imageCache';
 
 const CATEGORY_ICONS = {
   Tech: Cpu,
@@ -21,8 +27,8 @@ const SIZE_WIDTHS = {
 };
 
 /**
- * High-Performance Image Component with instant rendering, progressive loading,
- * automatic WebP dimension optimization, and graceful zero-flicker fallback.
+ * High-Performance Image Component with instant cached rendering, eager loading,
+ * shared canonical URL caching, and fast automatic fallback.
  */
 export default function ImageWithFallback({
   src,
@@ -34,10 +40,9 @@ export default function ImageWithFallback({
   size = 'auto',
   priority = false,
   id,
+  style,
 }) {
-  const [hasError, setHasError] = useState(false);
-  const [attemptedFallback, setAttemptedFallback] = useState(false);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const imgRef = useRef(null);
 
   const catMeta = getCategoryMeta(category) || {};
   const accentColor = catMeta.color || '#00E5FF';
@@ -47,20 +52,70 @@ export default function ImageWithFallback({
   const rawSeed = id || alt || category;
   const fallbackPhoto = getTopicFallbackImage(category, subcategory, rawSeed);
 
-  // Compute active image source with smart optimization
-  const initialSource = src || fallbackPhoto;
-  const currentSrc = !attemptedFallback ? initialSource : fallbackPhoto;
-  const optimizedSrc = optimizeImageUrl(currentSrc, targetWidth);
+  const primarySrc = optimizeImageUrl(src);
+  const fallbackSrc = optimizeImageUrl(fallbackPhoto);
+  const primaryKnownFailed = Boolean(primarySrc && isImageFailed(primarySrc));
 
+  const [hasError, setHasError] = useState(false);
+  const [attemptedFallback, setAttemptedFallback] = useState(() => primaryKnownFailed);
+
+  const activeSrc =
+    !attemptedFallback && primarySrc && !primaryKnownFailed ? primarySrc : fallbackSrc;
+
+  const [isLoaded, setIsLoaded] = useState(() => isImageLoaded(activeSrc));
+
+  // Reset fallback state only when primary source identity changes
   useEffect(() => {
+    const failed = Boolean(primarySrc && isImageFailed(primarySrc));
     setHasError(false);
-    setAttemptedFallback(false);
+    setAttemptedFallback(failed);
+  }, [primarySrc, category, subcategory]);
+
+  // Synchronously detect already-cached or preloaded images so there is 0ms flash
+  useLayoutEffect(() => {
+    if (!activeSrc) return;
+    if (
+      isImageLoaded(activeSrc) ||
+      (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0)
+    ) {
+      markImageLoaded(activeSrc);
+      setIsLoaded(true);
+      return;
+    }
     setIsLoaded(false);
-  }, [src, category, subcategory]);
+  }, [activeSrc]);
+
+  // Fast stall recovery: if an external publisher host hangs > 4s, switch cleanly to fast fallback
+  useEffect(() => {
+    if (isLoaded || hasError || !activeSrc || attemptedFallback || activeSrc === fallbackSrc) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+        markImageLoaded(activeSrc);
+        setIsLoaded(true);
+        return;
+      }
+      if (fallbackSrc && activeSrc !== fallbackSrc) {
+        markImageFailed(activeSrc);
+        setAttemptedFallback(true);
+      }
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [activeSrc, isLoaded, hasError, attemptedFallback, fallbackSrc]);
+
+  const handleImageLoad = () => {
+    if (activeSrc) {
+      markImageLoaded(activeSrc);
+    }
+    setIsLoaded(true);
+  };
 
   const handleImageError = () => {
-    if (!attemptedFallback && fallbackPhoto && currentSrc !== fallbackPhoto) {
-      // Instantly switch to the fast local/thematic fallback
+    if (activeSrc) {
+      markImageFailed(activeSrc);
+    }
+    if (!attemptedFallback && fallbackSrc && activeSrc !== fallbackSrc) {
       setAttemptedFallback(true);
     } else {
       setHasError(true);
@@ -69,7 +124,7 @@ export default function ImageWithFallback({
   };
 
   // If both primary and fallback failed, show sleek editorial desk badge
-  if (!optimizedSrc || (hasError && attemptedFallback)) {
+  if (!activeSrc || (hasError && (attemptedFallback || activeSrc === fallbackSrc))) {
     return (
       <div
         className={`image-fallback-container ${className}`}
@@ -128,39 +183,20 @@ export default function ImageWithFallback({
         height: '100%',
         overflow: 'hidden',
         background: '#12141c',
-        isolation: 'isolate',
       }}
     >
-      {/* Static dark placeholder; GPU shimmer only on priority hero images to avoid offscreen animation overhead */}
-      {!isLoaded && (
-        <div
-          className={priority ? 'gpu-skeleton-shimmer' : undefined}
-          style={
-            priority
-              ? undefined
-              : {
-                  position: 'absolute',
-                  inset: 0,
-                  background: '#12141c',
-                  pointerEvents: 'none',
-                  zIndex: 1,
-                }
-          }
-        />
-      )}
-
-      {/* Rendered Image — Always async decoding to prevent main-thread paint blocking */}
       <img
-        src={optimizedSrc}
+        ref={imgRef}
+        src={activeSrc}
         alt={alt}
         width={targetWidth}
         height={Math.round((targetWidth * 9) / 16)}
-        loading={priority ? 'eager' : 'lazy'}
-        decoding="async"
-        fetchPriority={priority ? 'high' : 'low'}
+        loading="eager"
+        decoding={isLoaded ? 'sync' : 'async'}
+        fetchPriority={priority ? 'high' : 'auto'}
         referrerPolicy="no-referrer"
         className={className}
-        onLoad={() => setIsLoaded(true)}
+        onLoad={handleImageLoad}
         onError={handleImageError}
         style={{
           width: '100%',
@@ -170,8 +206,8 @@ export default function ImageWithFallback({
           display: 'block',
           position: 'relative',
           zIndex: 2,
-          opacity: isLoaded ? 1 : 0.85,
-          transition: 'opacity 0.2s ease-in-out',
+          opacity: 1,
+          ...style,
         }}
       />
     </div>

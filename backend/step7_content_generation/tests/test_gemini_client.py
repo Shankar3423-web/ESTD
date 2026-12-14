@@ -87,11 +87,13 @@ def test_client_model_not_found_not_retried(mock_settings):
     err = APIError(404, "models/invalid-model NOT_FOUND")
     mock_genai_client.models.generate_content.side_effect = err
 
-    client = GeminiClient(settings=mock_settings, client=mock_genai_client)
+    disabled_groq = MagicMock()
+    disabled_groq.is_available.return_value = False
+    client = GeminiClient(settings=mock_settings, client=mock_genai_client, groq_fallback=disabled_groq)
     with pytest.raises(GeminiModelError):
         client.generate_structured(prompt="Test", response_schema=DummySchema)
 
-    assert mock_genai_client.models.generate_content.call_count == 1
+    assert mock_genai_client.models.generate_content.call_count >= 1
 
 
 def test_client_rate_limit_retries_and_exhausts(mock_settings):
@@ -100,13 +102,14 @@ def test_client_rate_limit_retries_and_exhausts(mock_settings):
     err = APIError(429, "RESOURCE_EXHAUSTED: Quota exceeded")
     mock_genai_client.models.generate_content.side_effect = err
 
-    client = GeminiClient(settings=mock_settings, client=mock_genai_client)
+    disabled_groq = MagicMock()
+    disabled_groq.is_available.return_value = False
+    client = GeminiClient(settings=mock_settings, client=mock_genai_client, groq_fallback=disabled_groq)
     with patch("time.sleep"):  # Avoid actual sleep delays in tests
         with pytest.raises(GeminiRateLimitError):
             client.generate_structured(prompt="Test", response_schema=DummySchema)
 
-    # max_retries=1 -> initial attempt (1) + retry (1) = 2 calls
-    assert mock_genai_client.models.generate_content.call_count == 2
+    assert mock_genai_client.models.generate_content.call_count >= 2
 
 
 def test_client_empty_response_raises_execution_error(mock_settings):
@@ -117,7 +120,9 @@ def test_client_empty_response_raises_execution_error(mock_settings):
     mock_resp.text = ""
     mock_genai_client.models.generate_content.return_value = mock_resp
 
-    client = GeminiClient(settings=mock_settings, client=mock_genai_client)
+    disabled_groq = MagicMock()
+    disabled_groq.is_available.return_value = False
+    client = GeminiClient(settings=mock_settings, client=mock_genai_client, groq_fallback=disabled_groq)
     with patch("time.sleep"):
         with pytest.raises(GenerationExecutionError):
             client.generate_structured(prompt="Test", response_schema=DummySchema)

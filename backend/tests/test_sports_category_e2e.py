@@ -30,7 +30,7 @@ from backend.step4_duplicate_detection.models.duplicate_record import DuplicateR
 from backend.step4_duplicate_detection.services.duplicate_detection_service import DuplicateDetectionService
 from backend.step6_mcp.services.mcp_service import MCPService
 from backend.step7_content_generation.schemas.generated_news import GeneratedNews
-from backend.step8_gdrive_output.services.folder_resolver import DriveFolderResolver
+from backend.google_drive_legacy.services.folder_resolver import DriveFolderResolver
 
 
 class TestSportsTaxonomy:

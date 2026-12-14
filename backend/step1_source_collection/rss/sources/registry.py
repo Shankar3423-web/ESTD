@@ -95,7 +95,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Movies & Cinema",
         language="te",
         region="IN",
-        enabled=True,
+        enabled=False,  # General news feed; Filmibeat Telugu handles Telugu Entertainment
     ),
     RSSSource(
         source_id="filmibeat_telugu",
@@ -150,7 +150,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
         subcategory="Celebrities & Pop Culture",
         language="hi",
         region="IN",
-        enabled=True,
+        enabled=False,  # General Hindi politics/news feed; Filmibeat Hindi handles Hindi Entertainment
     ),
 
     # ------------------------------------------------------------------------
@@ -415,88 +415,7 @@ DEFAULT_RSS_SOURCES: List[RSSSource] = [
     ),
 
     # ------------------------------------------------------------------------
-    # 4. Business & Finance (Top-tier verified open feeds)
-    # ------------------------------------------------------------------------
-    RSSSource(
-        source_id="the_hindu_business",
-        source_name="The Hindu - Business",
-        publisher="The Hindu Group",
-        feed_url="https://www.thehindu.com/business/feeder/default.rss",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Economy & Macroeconomics",
-        language="en",
-        region="IN",
-        enabled=True,
-    ),
-    RSSSource(
-        source_id="indian_express_business",
-        source_name="The Indian Express - Business",
-        publisher="The Indian Express",
-        feed_url="https://indianexpress.com/section/business/feed/",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Financial Markets & Banking",
-        language="en",
-        region="IN",
-        enabled=True,
-    ),
-    RSSSource(
-        source_id="guardian_business",
-        source_name="The Guardian - Business",
-        publisher="Guardian Media Group",
-        feed_url="https://www.theguardian.com/business/rss",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Economy & Macroeconomics",
-        language="en",
-        region="GB",
-        enabled=True,
-    ),
-    RSSSource(
-        source_id="livemint_markets",
-        source_name="LiveMint - Markets",
-        publisher="HT Media",
-        feed_url="https://www.livemint.com/rss/markets",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Financial Markets & Banking",
-        language="en",
-        region="IN",
-        enabled=True,
-    ),
-    RSSSource(
-        source_id="fortune_business",
-        source_name="Fortune",
-        publisher="Fortune Media",
-        feed_url="https://fortune.com/feed",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Corporate Leadership & Strategy",
-        language="en",
-        region="US",
-        enabled=False,
-    ),
-    RSSSource(
-        source_id="marketwatch_business",
-        source_name="MarketWatch",
-        publisher="Dow Jones & Company",
-        feed_url="https://feeds.content.dowjones.io/public/rss/mw_topstories",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Macroeconomics & Policy",
-        language="en",
-        region="US",
-        enabled=False,
-    ),
-    RSSSource(
-        source_id="yahoo_finance",
-        source_name="Yahoo Finance",
-        publisher="Yahoo",
-        feed_url="https://finance.yahoo.com/news/rssindex",
-        category=ESTDCategory.BUSINESS_FINANCE.value,
-        subcategory="Markets & Investing",
-        language="en",
-        region="US",
-        enabled=False,
-    ),
-
-    # ------------------------------------------------------------------------
-    # 5. Developments
+    # 4. Education & Developments (Merged below in Section 4)
     # ------------------------------------------------------------------------
     RSSSource(
         source_id="chalkbeat_edu",

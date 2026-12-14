@@ -9,8 +9,8 @@ from backend.database.models.category import Category
 from backend.database.models.google_document_record import DocumentStatus, GoogleDocumentRecord
 from backend.database.models.news_article import NewsArticle
 from backend.main import app
-from backend.step8_gdrive_output.api.routes import get_gdrive_service
-from backend.step8_gdrive_output.services.gdrive_service import GoogleDriveService
+from backend.google_drive_legacy.api.routes import get_gdrive_service
+from backend.google_drive_legacy.services.gdrive_service import GoogleDriveService
 
 
 class TestStep8APIRoutes:

@@ -56,7 +56,17 @@ class BoilerplateCleaner:
         ),
         # Tracking / Code fragments
         re.compile(r"^\s*(googletag\.|window\._taboola|_gaq\.push|gtag\(|document\.write\().*$", re.IGNORECASE),
+        # Publisher-specific trailing promo / topic-tag fragments
+        re.compile(r"^\s*(?:#{1,4}\s*)?Related\s+Topics\s*:?\s*$", re.IGNORECASE),
+        re.compile(r"^.*\bstoryline\s+\d+\s*$", re.IGNORECASE),
+        re.compile(r"^.*get the latest news,\s*exclusives and videos on whatsapp.*$", re.IGNORECASE),
+        re.compile(r"^.*download the\s+tnie\s+app.*$", re.IGNORECASE),
+        re.compile(r"^.*to receive the magazine,\s*click here to subscribe.*$", re.IGNORECASE),
+        re.compile(r"^\s*cover image courtesy\s*:.*$", re.IGNORECASE),
+        re.compile(r"^\s*source\s*:\s*the indian express\s*$", re.IGNORECASE),
     ]
+
+    _SLASH_TAG_LINE_RE = re.compile(r"^\s*[\w\s'&.-]{2,40}(?:\s*/\s*[\w\s'&.-]{2,40}){1,12}\s*$")
 
     def is_boilerplate(self, paragraph: str) -> bool:
         """Check if an isolated line or short paragraph is webpage boilerplate."""
@@ -96,6 +106,7 @@ class BoilerplateCleaner:
 
         lines = text.split("\n")
         preserved_lines: List[str] = []
+        skip_following_tag_line = False
 
         for line in lines:
             stripped = line.strip()
@@ -103,6 +114,15 @@ class BoilerplateCleaner:
             if not stripped:
                 preserved_lines.append("")
                 continue
+
+            if re.match(r"^\s*(?:#{1,4}\s*)?Related\s+Topics\s*:?\s*$", stripped, re.IGNORECASE):
+                skip_following_tag_line = True
+                continue
+
+            if skip_following_tag_line:
+                skip_following_tag_line = False
+                if self._SLASH_TAG_LINE_RE.match(stripped):
+                    continue
 
             if self.is_boilerplate(stripped):
                 continue

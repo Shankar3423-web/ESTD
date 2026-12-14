@@ -4712,6 +4712,18 @@ button {
   align-items: stretch;
 }
 
+.bento-deck-grid.no-quote {
+  grid-template-columns: 1fr;
+}
+
+.story-object-subtitle {
+  font-size: 15px;
+  line-height: 1.5;
+  color: #94A3B8;
+  margin: -4px 0 12px 0;
+  font-weight: 500;
+}
+
 @media (max-width: 1040px) {
   .bento-deck-grid {
     grid-template-columns: 1fr;
@@ -4844,7 +4856,7 @@ button {
 
 .bento-capsules-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 12px;
   flex: 1;
 }
@@ -4862,6 +4874,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   transition: all 0.25s ease;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -4895,6 +4908,11 @@ button {
   line-height: 1.55;
   color: #CBD5E1;
   margin: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: justify;
+  text-justify: inter-word;
+  text-align-last: left;
 }
 
 /* 2. ⚡ The 30-Second Executive Briefing (Bento Capsule Grid - Fallback/Inline) */
@@ -5009,19 +5027,22 @@ button {
 
 /* Dynamic text size scaler classes */
 .text-size-sm .narrative-paragraph,
-.text-size-sm .lead-text {
+.text-size-sm .lead-text,
+.text-size-sm .narrative-list-item-text {
   font-size: 15.5px !important;
   line-height: 1.72 !important;
 }
 
 .text-size-md .narrative-paragraph,
-.text-size-md .lead-text {
+.text-size-md .lead-text,
+.text-size-md .narrative-list-item-text {
   font-size: 17.5px !important;
   line-height: 1.8 !important;
 }
 
 .text-size-lg .narrative-paragraph,
-.text-size-lg .lead-text {
+.text-size-lg .lead-text,
+.text-size-lg .narrative-list-item-text {
   font-size: 19.5px !important;
   line-height: 1.85 !important;
 }
@@ -5061,6 +5082,11 @@ button {
   color: #F8FAFC;
   margin: 0;
   letter-spacing: -0.01em;
+  flex: 1;
+  text-align: justify;
+  text-justify: inter-word;
+  text-align-last: left;
+  hyphens: auto;
 }
 
 .article-narrative-section {
@@ -5092,6 +5118,66 @@ button {
   margin: 0;
   letter-spacing: -0.005em;
   font-weight: 400;
+  text-align: justify;
+  text-justify: inter-word;
+  text-align-last: left;
+  hyphens: auto;
+}
+
+.narrative-inline-strong {
+  color: #F8FAFC;
+  font-weight: 700;
+}
+
+.narrative-list {
+  list-style: none;
+  margin: 4px 0 6px 0;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.narrative-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.narrative-list-marker {
+  min-width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  border: 1px solid;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.narrative-list-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 11px;
+}
+
+.narrative-list-item-text {
+  flex: 1;
+  color: #CBD5E1;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  text-align: justify;
+  text-justify: inter-word;
+  text-align-last: left;
+  hyphens: auto;
 }
 
 /* 4. Cinematic Pull Quote Card */
@@ -5262,6 +5348,9 @@ button {
   line-height: 1.6;
   color: #E2E8F0;
   font-weight: 500;
+  text-align: justify;
+  text-justify: inter-word;
+  text-align-last: left;
 }
 
 /* 7. Original Reporting Attribution Card */

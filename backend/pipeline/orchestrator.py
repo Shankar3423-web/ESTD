@@ -15,12 +15,19 @@ from datetime import datetime, timezone
 import threading
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from sqlalchemy import text
 
 from backend.common.config.settings import get_settings
 from backend.common.constants.categories import VALID_CATEGORIES, resolve_canonical_category
+from backend.common.exceptions.custom_exceptions import (
+    ProviderAuthenticationError,
+    ProviderRateLimitError,
+)
 from backend.common.logging.logger import logger
-from backend.database.connection.session import get_db_session
+from backend.database.connection.session import get_db_session, get_engine
+from backend.database.models.duplicate_index_record import DuplicateIndexRecord
 from backend.database.models.google_document_record import DocumentStatus, GoogleDocumentRecord
 from backend.database.models.news_article import NewsArticle
 from backend.pipeline.models import (
@@ -43,6 +50,7 @@ from backend.step3_content_cleaning.services.content_cleaning_service import (
     ContentCleaningService,
 )
 from backend.step4_duplicate_detection.config import DuplicateDetectionConfig
+from backend.step4_duplicate_detection.normalizers.url_normalizer import normalize_url
 from backend.step4_duplicate_detection.services.duplicate_detection_service import (
     DuplicateDetectionService,
 )
@@ -57,7 +65,17 @@ from backend.step7_content_generation.schemas.generation_request import (
 from backend.step7_content_generation.services.mcp_generation_service import (
     MCPGenerationService,
 )
-from backend.step8_gdrive_output.services.orchestrator import Step8Orchestrator
+from backend.google_drive_legacy.services.orchestrator import Step8Orchestrator
+
+
+_ESTD_PIPELINE_ADVISORY_LOCK_ID = 87340192
+_STUB_MEDIA_URL_MARKERS = (
+    "/videoshow/",
+    "/slideshow/",
+    "/photogallery/",
+    "/liveblog/",
+    "/web-stories/",
+)
 
 
 class PipelineOrchestrator:
@@ -154,6 +172,110 @@ class PipelineOrchestrator:
         asyncio.create_task(self._execute_pipeline(job_id, target_categories, target_per_category))
         return job
 
+    @staticmethod
+    def _acquire_pipeline_advisory_lock() -> Tuple[Optional[Any], bool]:
+        """Acquire a PostgreSQL session advisory lock to prevent concurrent runs across instances."""
+        try:
+            engine = get_engine()
+            if engine.dialect.name != "postgresql":
+                return None, True
+            conn = engine.connect()
+            acquired = bool(
+                conn.execute(
+                    text("SELECT pg_try_advisory_lock(:lock_id)"),
+                    {"lock_id": _ESTD_PIPELINE_ADVISORY_LOCK_ID},
+                ).scalar()
+            )
+            if not acquired:
+                conn.close()
+                return None, False
+            return conn, True
+        except Exception as exc:
+            logger.warning(f"Pipeline advisory lock check notice (proceeding with local lock): {exc}")
+            return None, True
+
+    @staticmethod
+    def _release_pipeline_advisory_lock(conn: Optional[Any]) -> None:
+        """Release the PostgreSQL session advisory lock if held."""
+        if conn is None:
+            return
+        try:
+            conn.execute(
+                text("SELECT pg_advisory_unlock(:lock_id)"),
+                {"lock_id": _ESTD_PIPELINE_ADVISORY_LOCK_ID},
+            )
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _is_stub_media_url(item: NewsItem) -> bool:
+        """Return True for video/slideshow/liveblog stubs unless sufficient prose already exists."""
+        url_lower = (item.url or "").lower()
+        if any(marker in url_lower for marker in _STUB_MEDIA_URL_MARKERS):
+            existing = (getattr(item, "content", None) or getattr(item, "description", None) or "").strip()
+            return len(existing) < 400
+        return False
+
+    @classmethod
+    def _filter_candidates_before_scrape(
+        cls,
+        all_collected_items: List[NewsItem],
+        categories: List[str],
+    ) -> Tuple[Dict[str, List[NewsItem]], int, int]:
+        """Pre-filter stub URLs, batch URL duplicates, and historical PostgreSQL URLs before scraping."""
+        candidates_by_cat: Dict[str, List[NewsItem]] = {c: [] for c in categories}
+        seen_batch_urls: Set[str] = set()
+        normalized_pairs: List[Tuple[NewsItem, str]] = []
+        stubs_skipped = 0
+
+        for item in all_collected_items:
+            if item.category not in candidates_by_cat:
+                continue
+            if cls._is_stub_media_url(item):
+                stubs_skipped += 1
+                continue
+            norm = normalize_url(item.url)
+            if not norm or norm in seen_batch_urls:
+                continue
+            seen_batch_urls.add(norm)
+            normalized_pairs.append((item, norm))
+
+        existing_db_urls: Set[str] = set()
+        if normalized_pairs:
+            all_norms = [norm for _, norm in normalized_pairs]
+            try:
+                with get_db_session() as session:
+                    for i in range(0, len(all_norms), 200):
+                        chunk = all_norms[i : i + 200]
+                        art_rows = (
+                            session.query(NewsArticle.normalized_url)
+                            .filter(NewsArticle.normalized_url.in_(chunk))
+                            .all()
+                        )
+                        dup_rows = (
+                            session.query(DuplicateIndexRecord.normalized_url)
+                            .filter(DuplicateIndexRecord.normalized_url.in_(chunk))
+                            .all()
+                        )
+                        existing_db_urls.update(r[0] for r in art_rows if r[0])
+                        existing_db_urls.update(r[0] for r in dup_rows if r[0])
+            except Exception as exc:
+                logger.warning(f"Pre-scrape DB URL filter notice (continuing without pre-filter): {exc}")
+
+        db_skipped = 0
+        for item, norm in normalized_pairs:
+            if norm in existing_db_urls:
+                db_skipped += 1
+                continue
+            candidates_by_cat[item.category].append(item)
+
+        return candidates_by_cat, db_skipped, stubs_skipped
+
     async def _execute_pipeline(
         self,
         job_id: str,
@@ -167,6 +289,20 @@ class PipelineOrchestrator:
         job.status = PipelineJobStatus.RUNNING
         logger.info(f"Starting ESTD pipeline execution {job_id} across {len(categories)} categories...")
 
+        advisory_conn, lock_acquired = self._acquire_pipeline_advisory_lock()
+        if not lock_acquired:
+            msg = "Skipped: another ESTD instance is currently executing the pipeline against this PostgreSQL database."
+            logger.warning(f"[AdvisoryLock] {msg}")
+            job.current_step = "SKIPPED_CONCURRENT_LOCK"
+            job.progress = 100
+            job.status = PipelineJobStatus.COMPLETED
+            job.completed_at = datetime.now(timezone.utc)
+            job.duration_seconds = round(time.monotonic() - start_time, 2)
+            job.last_error = msg
+            self.active_job_id = None
+            return
+
+        mcp_service = None
         try:
             # =========================================================================
             # STEP 1: Source Collection
@@ -180,15 +316,19 @@ class PipelineOrchestrator:
             source_service = SourceCollectionService()
             all_collected_items: List[NewsItem] = []
 
-            # 1. GNews (Distribute across categories including Business & Finance with 1-RPS spacing)
+            # 1. GNews (Cover all target categories with 1-RPS spacing & provider circuit breaker)
             try:
-                gnews_cats = [c for i, c in enumerate(categories) if i in (0, 1, 4)] if len(categories) >= 5 else categories[:3]
-                for idx, cat in enumerate(gnews_cats):
+                gnews_limit = max(3, min(5, target_per_category))
+                for idx, cat in enumerate(categories):
                     if idx > 0:
                         await asyncio.sleep(1.2)
                     try:
-                        resp = await source_service.collect_from_gnews(category=cat, limit=2)
+                        resp = await source_service.collect_from_gnews(category=cat, limit=gnews_limit)
                         all_collected_items.extend(resp.items)
+                    except (ProviderRateLimitError, ProviderAuthenticationError) as rate_exc:
+                        logger.warning(f"GNews provider limit/auth reached on '{cat}': {rate_exc}")
+                        job.sources["gnews"].error = str(rate_exc)[:150]
+                        break
                     except Exception as cat_exc:
                         logger.warning(f"GNews collection notice for '{cat}': {cat_exc}")
                 gnews_items = [i for i in all_collected_items if i.source_type == "gnews"]
@@ -199,24 +339,35 @@ class PipelineOrchestrator:
                 job.sources["gnews"].status = "WARNING"
                 job.sources["gnews"].error = str(exc)[:150]
 
-            # 2. NewsData.io (Cover all canonical categories including Sports within API limits)
+            # 2. NewsData.io (Cover all canonical categories with rate spacing & circuit breaker)
             try:
-                newsdata_cats = categories
-                for cat in newsdata_cats:
-                    resp = await source_service.collect_from_newsdata(category=cat, limit=2)
-                    all_collected_items.extend(resp.items)
-                job.sources["newsdata"].status = "CONNECTED"
-                job.sources["newsdata"].count = len([i for i in all_collected_items if i.source_type == "newsdata"])
+                newsdata_limit = max(3, min(5, target_per_category))
+                for idx, cat in enumerate(categories):
+                    if idx > 0:
+                        await asyncio.sleep(0.5)
+                    try:
+                        resp = await source_service.collect_from_newsdata(category=cat, limit=newsdata_limit)
+                        all_collected_items.extend(resp.items)
+                    except (ProviderRateLimitError, ProviderAuthenticationError) as rate_exc:
+                        logger.warning(f"NewsData provider limit/auth reached on '{cat}': {rate_exc}")
+                        job.sources["newsdata"].error = str(rate_exc)[:150]
+                        break
+                    except Exception as cat_exc:
+                        logger.warning(f"NewsData collection notice for '{cat}': {cat_exc}")
+                newsdata_items = [i for i in all_collected_items if i.source_type == "newsdata"]
+                job.sources["newsdata"].status = "CONNECTED" if newsdata_items else "WARNING"
+                job.sources["newsdata"].count = len(newsdata_items)
             except Exception as exc:
                 logger.warning(f"NewsData collection notice: {exc}")
                 job.sources["newsdata"].status = "WARNING"
                 job.sources["newsdata"].error = str(exc)[:150]
 
-            # 3. RSS Feeds (All target canonical categories for reliable high-depth content)
+            # 3. RSS Feeds (Deeper candidate pool so high-duplicate categories still hit target_per_category)
             try:
                 rss_count = 0
+                rss_limit = max(25, target_per_category * 5)
                 for cat in categories:
-                    resp = await source_service.collect_from_rss(category=cat, limit=max(8, target_per_category * 2))
+                    resp = await source_service.collect_from_rss(category=cat, limit=rss_limit)
                     all_collected_items.extend(resp.items)
                     rss_count += len(resp.items)
                 job.sources["rss"].status = "CONNECTED"
@@ -232,19 +383,18 @@ class PipelineOrchestrator:
             step1.details = f"Collected {len(all_collected_items)} candidate articles across providers."
             logger.info(f"Step 1 Complete: {len(all_collected_items)} items fetched.")
 
-            # Group candidates by category to ensure balanced progression
-            candidates_by_cat: Dict[str, List[NewsItem]] = {c: [] for c in categories}
-            for item in all_collected_items:
-                if item.category in candidates_by_cat:
-                    candidates_by_cat[item.category].append(item)
-
-            # Select up to target_per_category * 2 for scraping
-            scraping_candidates: List[NewsItem] = []
-            for cat, items in candidates_by_cat.items():
-                scraping_candidates.extend(items[: max(4, target_per_category * 2)])
+            # Pre-filter historical DB URLs, batch dups, and video/slideshow stubs BEFORE scraping
+            candidates_by_cat, pre_db_skipped, stubs_skipped = self._filter_candidates_before_scrape(
+                all_collected_items, categories
+            )
+            job.metrics.duplicates_removed += pre_db_skipped
+            logger.info(
+                f"Pre-scrape filter complete: skipped {pre_db_skipped} existing DB URLs and {stubs_skipped} media stubs. "
+                f"Fresh pool per category: " + ", ".join(f"{c}={len(v)}" for c, v in candidates_by_cat.items())
+            )
 
             # =========================================================================
-            # STEP 2: Article Extraction / Scraping
+            # STEP 2: Article Extraction / Scraping (Concurrent per-category target fill)
             # =========================================================================
             job.current_step = "SCRAPING"
             job.progress = 25
@@ -254,20 +404,45 @@ class PipelineOrchestrator:
 
             extraction_service = ExtractionService()
             scraped_articles = []
+            scrape_semaphore = asyncio.Semaphore(5)
 
-            for item in scraping_candidates:
-                try:
-                    # Force full article body extraction
-                    extracted = await extraction_service.extract_article(item, force_fetch=True)
-                    if (
-                        extracted.extraction_status != "EXTRACTION_FAILED"
-                        and extracted.content
-                        and len(extracted.content.strip()) >= 200
-                    ):
-                        scraped_articles.append(extracted)
-                        job.metrics.scraped += 1
-                except Exception as exc:
-                    logger.debug(f"Extraction skipped for {item.url}: {exc}")
+            async def _extract_with_limit(item: NewsItem):
+                async with scrape_semaphore:
+                    return await extraction_service.extract_article(item, force_fetch=True)
+
+            # Pull chunks per category until we have (target_per_category + 2) full-prose articles buffer
+            for cat in categories:
+                cat_pool = candidates_by_cat.get(cat, [])
+                desired_buffer = target_per_category + 2
+                cat_valid = []
+                chunk_size = max(4, target_per_category)
+
+                for offset in range(0, len(cat_pool), chunk_size):
+                    if len(cat_valid) >= desired_buffer:
+                        break
+                    chunk = cat_pool[offset : offset + chunk_size]
+                    results = await asyncio.gather(
+                        *[_extract_with_limit(item) for item in chunk],
+                        return_exceptions=True,
+                    )
+                    for extracted in results:
+                        if isinstance(extracted, Exception):
+                            logger.debug(f"Extraction skipped in {cat}: {extracted}")
+                            continue
+                        clean_body = (extracted.content or "").strip()
+                        has_full_prose = len(clean_body) >= 400 or (
+                            len(clean_body) >= 250
+                            and "\n\n" in clean_body
+                            and clean_body[-1] in ".!?\"”')]।"
+                        )
+                        if extracted.extraction_status != "EXTRACTION_FAILED" and has_full_prose:
+                            cat_valid.append(extracted)
+                            job.metrics.scraped += 1
+                            if len(cat_valid) >= desired_buffer:
+                                break
+
+                scraped_articles.extend(cat_valid)
+                logger.info(f"Step 2 [{cat}]: {len(cat_valid)} full-prose articles extracted (from {len(cat_pool)} fresh candidates).")
 
             step2.status = StepStatus.COMPLETED
             step2.completed_at = datetime.now(timezone.utc)
@@ -354,6 +529,9 @@ class PipelineOrchestrator:
             persisted_by_cat: Dict[str, List[int]] = {c: [] for c in categories}
 
             for result in unique_check_results:
+                cat_key = getattr(result.article, "category", None)
+                if cat_key and len(persisted_by_cat.get(cat_key, [])) >= target_per_category:
+                    continue
                 try:
                     with get_db_session() as session:
                         persisted = knowledge_service.persist_from_step4(result, session=session)
@@ -365,10 +543,24 @@ class PipelineOrchestrator:
                 except Exception as exc:
                     logger.warning(f"Persistence error for article: {exc}")
 
+            logger.info(
+                "Step 5 per-category persisted counts: "
+                + ", ".join(f"{c}={len(persisted_by_cat.get(c, []))}" for c in categories)
+            )
+
             step5.status = StepStatus.COMPLETED
             step5.completed_at = datetime.now(timezone.utc)
             step5.details = f"Persisted {len(persisted_article_ids)} new articles into PostgreSQL."
             logger.info(f"Step 5 Complete: {len(persisted_article_ids)} articles stored in PostgreSQL.")
+
+            # Immediately clear dashboard & knowledge caches after Step 5 so newly scraped articles appear without waiting for Step 7
+            try:
+                from backend.pipeline.router import clear_dashboard_cache
+                from backend.step5_knowledge_source.apis.routes import _invalidate_knowledge_cache
+                clear_dashboard_cache()
+                _invalidate_knowledge_cache()
+            except Exception:
+                pass
 
             # =========================================================================
             # STEP 6: MCP Access Layer Verification
@@ -397,8 +589,33 @@ class PipelineOrchestrator:
                     for cat_ids in persisted_by_cat.values():
                         if idx < len(cat_ids):
                             articles_to_generate_ids.append(cat_ids[idx])
-            else:
-                # If no new articles were persisted (e.g. repeated run), pick eligible articles without Docs
+
+            settings = get_settings()
+            max_to_process = min(
+                max(1, target_per_category * len(categories)),
+                max(1, settings.step7_max_per_run),
+            )
+
+            # Backfill any remaining slots (or if no new articles were persisted) with FAILED / PUBLISHED articles
+            if len(articles_to_generate_ids) < max_to_process:
+                with get_db_session() as session:
+                    pending_rows = (
+                        session.query(NewsArticle)
+                        .filter(NewsArticle.qa_status.in_(["FAILED", "PUBLISHED", "DRAFT"]))
+                        .filter(NewsArticle.id.notin_(articles_to_generate_ids) if articles_to_generate_ids else True)
+                        .order_by(NewsArticle.id.desc())
+                        .limit((max_to_process - len(articles_to_generate_ids)) * 3)
+                        .all()
+                    )
+                    for row in pending_rows:
+                        ent = row.entities if isinstance(row.entities, dict) else {}
+                        if ent.get("tldr") and "###" in (row.content or ""):
+                            continue
+                        articles_to_generate_ids.append(row.id)
+                        if len(articles_to_generate_ids) >= max_to_process:
+                            break
+
+            if not articles_to_generate_ids:
                 with get_db_session() as session:
                     existing_docs = {
                         r.article_id
@@ -408,15 +625,14 @@ class PipelineOrchestrator:
                     }
                     candidates = [a.id for a in eligible_mcp_articles if a.id not in existing_docs]
                     if not candidates:
-                        candidates = [a.id for a in eligible_mcp_articles[: max(1, target_per_category * len(categories))]]
-                    articles_to_generate_ids.extend(candidates[: max(1, target_per_category * len(categories))])
+                        candidates = [a.id for a in eligible_mcp_articles[:max_to_process]]
+                    articles_to_generate_ids.extend(candidates[:max_to_process])
 
             # Limit generation count to target_per_category * categories
-            max_to_process = max(1, target_per_category * len(categories))
             articles_to_generate_ids = articles_to_generate_ids[:max_to_process]
 
             # =========================================================================
-            # STEP 7: Gemini AI Processing (via MCP)
+            # STEP 7: AI Synthesis (Claude -> Groq -> Gemini via MCP)
             # =========================================================================
             job.current_step = "AI_GENERATION"
             job.progress = 86
@@ -425,12 +641,22 @@ class PipelineOrchestrator:
             step7.started_at = datetime.now(timezone.utc)
 
             generated_news_map = {}
+            quota_exhausted_msg = None
+            last_provider_used: Optional[str] = None
             for idx, art_id in enumerate(articles_to_generate_ids):
                 if idx > 0:
-                    time.sleep(3.5)  # Gentle pacing between article generations to stay within Gemini/Groq TPM limits
+                    if last_provider_used == "claude":
+                        time.sleep(0.5)  # Claude workspace supports 4,000 RPM
+                    elif last_provider_used == "groq":
+                        time.sleep(12.0)  # Respect Groq free-tier 8,000 TPM limit
+                    else:
+                        time.sleep(3.5)  # Respect Gemini free-tier RPM limits
                 try:
                     req = ArticleGenerationRequest(article_id=art_id)
                     gen_response = mcp_gen_service.generate_from_mcp_article(req)
+                    last_provider_used = getattr(
+                        mcp_gen_service.generation_service, "last_provider_used", None
+                    )
                     if gen_response.success and gen_response.data:
                         generated_news_map[art_id] = gen_response.data
                         self.generated_summaries[art_id] = gen_response.data.summary
@@ -513,24 +739,67 @@ class PipelineOrchestrator:
                         with get_db_session() as session:
                             art_record = session.query(NewsArticle).filter(NewsArticle.id == art_id).first()
                             if art_record:
-                                art_record.qa_status = "FAILED"
-                                session.commit()
+                                ent = art_record.entities if isinstance(art_record.entities, dict) else {}
+                                if not (ent.get("tldr") and "###" in (art_record.content or "")):
+                                    art_record.qa_status = "FAILED"
+                                    session.commit()
                 except Exception as exc:
-                    logger.warning(f"Step 7 Gemini generation warning for article {art_id}: {exc}")
+                    err_str = str(exc)
+                    is_quota_err = any(
+                        tok in err_str.lower()
+                        for tok in (
+                            "429",
+                            "402",
+                            "resource_exhausted",
+                            "rate_limit_exceeded",
+                            "ratelimiterror",
+                            "tokens per day",
+                            "all configured ai providers exhausted",
+                            "credit balance",
+                        )
+                    )
+                    logger.warning(f"Step 7 AI generation warning for article {art_id}: {exc}")
+                    if is_quota_err:
+                        # Quota exhausted: keep article PUBLISHED (pending next scheduled run) and stop circuit
+                        try:
+                            with get_db_session() as session:
+                                art_record = session.query(NewsArticle).filter(NewsArticle.id == art_id).first()
+                                if art_record and art_record.qa_status != "APPROVED":
+                                    art_record.qa_status = "PUBLISHED"
+                                    session.commit()
+                        except Exception:
+                            pass
+                        quota_exhausted_msg = (
+                            f"Generated {len(generated_news_map)} articles; paused remaining batch as PUBLISHED due to API quota limit."
+                        )
+                        logger.warning(f"[Circuit Breaker] {quota_exhausted_msg}")
+                        break
+
                     job.metrics.failed += 1
                     try:
                         with get_db_session() as session:
                             art_record = session.query(NewsArticle).filter(NewsArticle.id == art_id).first()
                             if art_record:
-                                art_record.qa_status = "FAILED"
-                                session.commit()
+                                ent = art_record.entities if isinstance(art_record.entities, dict) else {}
+                                if not (ent.get("tldr") and "###" in (art_record.content or "")):
+                                    art_record.qa_status = "FAILED"
+                                    session.commit()
                     except Exception:
                         pass
 
             step7.status = StepStatus.COMPLETED
             step7.completed_at = datetime.now(timezone.utc)
-            step7.details = f"Generated {len(generated_news_map)} fact-grounded ESTD articles via Gemini AI."
+            step7.details = quota_exhausted_msg or f"Generated {len(generated_news_map)} fact-grounded ESTD articles via AI router."
             logger.info(f"Step 7 Complete: {len(generated_news_map)} articles generated.")
+
+            # Clear caches immediately after Step 7 so AI-enriched headlines/summaries show up right away
+            try:
+                from backend.pipeline.router import clear_dashboard_cache
+                from backend.step5_knowledge_source.apis.routes import _invalidate_knowledge_cache
+                clear_dashboard_cache()
+                _invalidate_knowledge_cache()
+            except Exception:
+                pass
 
             # =========================================================================
             # STEP 8: Backblaze B2 Cloud Storage (Nightly Digest Archive)
@@ -593,7 +862,9 @@ class PipelineOrchestrator:
             # Clear dashboard caches so newly ingested articles appear immediately
             try:
                 from backend.pipeline.router import clear_dashboard_cache
+                from backend.step5_knowledge_source.apis.routes import _invalidate_knowledge_cache
                 clear_dashboard_cache()
+                _invalidate_knowledge_cache()
             except Exception:
                 pass
 
@@ -615,6 +886,12 @@ class PipelineOrchestrator:
             logger.exception(f"ESTD pipeline job {job_id} FAILED: {exc}")
 
         finally:
+            if mcp_service is not None:
+                try:
+                    mcp_service.close()
+                except Exception:
+                    pass
+            self._release_pipeline_advisory_lock(advisory_conn)
             self.active_job_id = None
 
 

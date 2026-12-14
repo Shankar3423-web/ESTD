@@ -451,7 +451,7 @@ export default function LivePage({
 
           {/* Timeline Event Cards */}
           <div className="live-timeline-items-wrapper">
-            {visibleTimeline.map((item) => {
+            {visibleTimeline.map((item, idx) => {
               const catMeta = item.categoryMeta || getCategoryMeta(item.category);
               const accentColor = catMeta.color || '#00E5FF';
               const isSaved = savedIdSet.has(String(item.id));
@@ -574,6 +574,7 @@ export default function LivePage({
                           alt={item.headline}
                           category={item.category}
                           subcategory={item.subcategory}
+                          priority={idx < 6}
                         />
                         <div className="live-media-overlay">
                           <div className="live-media-play-pill">

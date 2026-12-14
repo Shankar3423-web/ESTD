@@ -122,3 +122,68 @@ def test_extractor_preserves_article_inside_sidebar_wrapper():
     assert "Elinor Barker" in data["content"]
     assert "four Olympic medals" in data["content"]
     assert "Related promo sidebar" not in data["content"]
+
+
+def test_extractor_rejects_truncated_jsonld_teaser():
+    """Truncated JSON-LD articleBody ending in [&hellip;] must not override full HTML <article> content."""
+    variety_like_html = """
+    <html>
+    <head>
+      <title>Sample Film News</title>
+      <script type="application/ld+json">
+        {"@type": "NewsArticle", "headline": "Sample Film News", "articleBody": "Short teaser intro explaining what happened on set [&amp;hellip;]"}
+      </script>
+    </head>
+    <body>
+      <article>
+        <p>First full paragraph detailing the production schedule and creative process in comprehensive detail.</p>
+        <p>Second full paragraph explaining cast reactions, release dates, and theatrical distribution plans worldwide.</p>
+      </article>
+    </body>
+    </html>
+    """
+    extractor = ArticleExtractor()
+    data = extractor.extract(variety_like_html, url="https://variety.example.com/film/test")
+    assert "Second full paragraph" in data["content"]
+    assert "[&hellip;]" not in data["content"]
+
+
+def test_extractor_preserves_blogger_widget_and_ad_prefixed_article_body():
+    """Containers like widget Blog or ecom-ad-content io-article-body must not be stripped as noise."""
+    hackernews_like_html = """
+    <html>
+    <head><title>Security Breach Report</title></head>
+    <body>
+      <article><p>Promo card text only.</p></article>
+      <div class="widget Blog" id="Blog1">
+        <div class="articlebody" id="articlebody">
+          <p>Security researchers uncovered an LLM-assisted intrusion targeting identity servers across multiple sectors.</p>
+          <p>Analysts documented credential harvesting, lateral movement, and remediation guidance for defenders.</p>
+        </div>
+      </div>
+    </body>
+    </html>
+    """
+    extractor = ArticleExtractor()
+    data = extractor.extract(hackernews_like_html, url="https://thehackernews.example.com/post")
+    assert "LLM-assisted intrusion" in data["content"]
+    assert "remediation guidance" in data["content"]
+
+    oneindia_like_html = """
+    <html>
+    <head><title>Entertainment Update</title></head>
+    <body>
+      <article>
+        <div class="ecom-ad-content io-article-body">
+          <h2>Key Turning Point</h2>
+          <p>Contestants faced an unexpected twist during the finale race as alliances shifted inside the house.</p>
+          <p>Viewers reacted strongly online ahead of the weekend elimination episode.</p>
+        </div>
+      </article>
+    </body>
+    </html>
+    """
+    data2 = extractor.extract(oneindia_like_html, url="https://hindi.oneindia.example.com/post")
+    assert "### Key Turning Point" in data2["content"]
+    assert "unexpected twist" in data2["content"]
+    assert "weekend elimination" in data2["content"]

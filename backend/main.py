@@ -81,8 +81,8 @@ from backend.step6_mcp.exceptions import (
     MCPToolExecutionError,
 )
 from backend.step7_content_generation.api.generation_routes import router as generation_router
-from backend.step8_gdrive_output.api.routes import router as gdrive_output_router
-from backend.step8_gdrive_output.api.digest_routes import router as digest_router
+from backend.google_drive_legacy.api.routes import router as gdrive_output_router
+from backend.step8_backblaze_output.api.digest_routes import router as digest_router
 from backend.pipeline.router import router as pipeline_router
 from backend.step9_video_rail.apis.video_routes import router as video_router
 from backend.step9_video_rail.apis.podcast_routes import router as podcast_router

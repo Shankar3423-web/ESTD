@@ -108,6 +108,25 @@ def test_boilerplate_cleaner_removes_newsletter_and_social_prompts():
     assert "The signal matches the predicted merger" in cleaned
 
 
+def test_boilerplate_cleaner_removes_publisher_trailing_noise():
+    cleaner = BoilerplateCleaner()
+    text = (
+        "Reserve Bank officials outlined new liquidity rules for domestic lenders.\n\n"
+        "### Related Topics\n\n"
+        "stock market / stock exchanges / stocks\n\n"
+        "Get the latest news, exclusives and videos on WhatsApp.\n\n"
+        "Download the TNIE app to stay with us.\n\n"
+        "Education funding debate continues storyline 1"
+    )
+    cleaned = cleaner.remove_boilerplate(text)
+    assert "Reserve Bank officials outlined new liquidity rules" in cleaned
+    assert "Related Topics" not in cleaned
+    assert "stock market / stock exchanges" not in cleaned
+    assert "WhatsApp" not in cleaned
+    assert "TNIE app" not in cleaned
+    assert "storyline 1" not in cleaned
+
+
 def test_boilerplate_cleaner_preserves_legitimate_news_mentioning_keywords():
     cleaner = BoilerplateCleaner()
     text = (
