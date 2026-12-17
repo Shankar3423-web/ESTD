@@ -35,6 +35,7 @@ from backend.step5_knowledge_source.schemas.common_schemas import (
     PaginationMetadata,
 )
 from backend.step5_knowledge_source.services.knowledge_service import KnowledgeSourceService
+from backend.step9_video_rail.services.video_service import prewarm_video_rails_async
 
 router = APIRouter(
     prefix="/api/v1/knowledge",
@@ -265,6 +266,9 @@ def list_articles(
                     data=ArticleResponse.model_validate(art),
                 ),
             )
+
+    # Background pre-warm top 6 uncached stories' 5 video perspectives
+    prewarm_video_rails_async(articles, max_items=6)
 
     return response_obj
 

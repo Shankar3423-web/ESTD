@@ -153,6 +153,13 @@ export function indexStoriesInCache(stories) {
       story.content = existing.content;
       story.hasFullContent = existing.hasFullContent || story.hasFullContent;
     }
+    // Preserve authentic published image if an update lacks one
+    if (existing && existing.rawImageUrl && existing.rawImageUrl !== existing.fallbackImageUrl) {
+      if (!story.rawImageUrl || story.rawImageUrl === story.fallbackImageUrl) {
+        story.rawImageUrl = existing.rawImageUrl;
+        story.imageUrl = existing.imageUrl || existing.rawImageUrl;
+      }
+    }
     _NORMALIZED_STORIES_BY_ID.set(idStr, story);
 
     const cat = story.category;
@@ -333,7 +340,6 @@ export async function fetchStories({ category, subcategory, search, limit = 200,
         forceRefresh ? { cache: 'no-store' } : {}
       );
       const items = data?.items || [];
-      _SEEN_FEED_IMAGE_KEYS.clear();
 
       const normalized = items.map((item, idx) => normalizeStoryItem(item, idx));
       _CLIENT_STORIES_CACHE.set(queryStr, {
@@ -477,15 +483,34 @@ export function getCachedStoryById(storyId) {
   return null;
 }
 
+const _VIDEO_RAIL_CACHE = new Map();
+const _VIDEO_IN_FLIGHT = new Map();
+
+/**
+ * Retrieve cached 5-angle video rail synchronously if already loaded or prefetched.
+ */
+export function getCachedStoryVideos(storyId) {
+  if (!storyId) return null;
+  const key = String(storyId);
+  if (_VIDEO_RAIL_CACHE.has(key)) {
+    return _VIDEO_RAIL_CACHE.get(key);
+  }
+  const cachedStory = getCachedStoryById(storyId);
+  if (cachedStory?._videoRail?.length > 0) {
+    _VIDEO_RAIL_CACHE.set(key, cachedStory._videoRail);
+    return cachedStory._videoRail;
+  }
+  return null;
+}
+
 /**
  * Retrieves a single article by primary key ID and attaches its Google Document status.
- * Non-blocking: Video rail is fetched asynchronously in the background so article content opens instantaneously.
+ * Non-blocking: Video rail is handled independently in parallel for instant open.
  */
 export async function fetchStoryById(storyId) {
   const cached = getCachedStoryById(storyId);
 
   // Fast-path: Only fetch article data and document record in parallel.
-  // Video rail is non-blocking and fetched in the background so article displays instantly.
   const [articleRes, docRes] = await Promise.all([
     apiRequest(`/api/v1/knowledge/articles/${storyId}`),
     apiRequest(`/step8/documents/${storyId}`).catch(() => null),
@@ -497,12 +522,14 @@ export async function fetchStoryById(storyId) {
     throw new Error(`Story #${storyId} not found`);
   }
 
+  const cachedVideos = getCachedStoryVideos(storyId);
   const normalized = normalizeStoryItem({
     ...article,
+    image_url: article.image_url || cached?.rawImageUrl || cached?.imageUrl || null,
     has_full_content: true,
     content_snippet: article.description || article.content?.slice(0, 240) + '...',
     executive_summary: article.description,
-    video_rail: cached?.videoRail || null,
+    video_rail: cachedVideos || cached?.videoRail || null,
     google_doc: docRes?.data
       ? {
           status: docRes.data.status,
@@ -522,30 +549,56 @@ export async function fetchStoryById(storyId) {
     waitTimeoutMs: 400,
   });
 
-  // Non-blocking background fetch of video perspectives
-  fetchStoryVideos(storyId)
-    .then((videos) => {
-      if (Array.isArray(videos) && videos.length > 0) {
-        normalized._videoRail = videos;
-      }
-    })
-    .catch(() => {});
-
   return normalized;
 }
 
 /**
  * Retrieves verified 5-angle video rail for an article from Step 9 Video Service.
+ * Uses single-flight deduplication and client-side caching to eliminate duplicate fetches & lag.
  */
 export async function fetchStoryVideos(storyId, forceRefresh = false) {
-  try {
-    const query = forceRefresh ? '?force_refresh=true' : '';
-    const res = await apiRequest(`/api/v1/videos/story/${storyId}${query}`);
-    return res?.video_rail || [];
-  } catch (err) {
-    console.warn(`Failed to fetch videos for story #${storyId}:`, err);
-    return [];
+  if (!storyId) return [];
+  const key = String(storyId);
+
+  if (!forceRefresh && _VIDEO_RAIL_CACHE.has(key)) {
+    return _VIDEO_RAIL_CACHE.get(key);
   }
+
+  if (!forceRefresh && _VIDEO_IN_FLIGHT.has(key)) {
+    return _VIDEO_IN_FLIGHT.get(key);
+  }
+
+  const reqPromise = (async () => {
+    try {
+      const query = forceRefresh ? '?force_refresh=true' : '';
+      const res = await apiRequest(`/api/v1/videos/story/${storyId}${query}`);
+      const rail = Array.isArray(res?.video_rail) ? res.video_rail : [];
+      if (rail.length > 0) {
+        _VIDEO_RAIL_CACHE.set(key, rail);
+        const cachedStory = getCachedStoryById(storyId);
+        if (cachedStory) {
+          cachedStory._videoRail = rail;
+        }
+      }
+      return rail;
+    } catch (err) {
+      console.warn(`Failed to fetch videos for story #${storyId}:`, err);
+      return [];
+    } finally {
+      _VIDEO_IN_FLIGHT.delete(key);
+    }
+  })();
+
+  _VIDEO_IN_FLIGHT.set(key, reqPromise);
+  return reqPromise;
+}
+
+/**
+ * Silently pre-warms video perspectives on card hover/focus so opening a story feels instantaneous.
+ */
+export function prefetchStoryVideos(storyId) {
+  if (!storyId || getCachedStoryVideos(storyId)) return;
+  fetchStoryVideos(storyId).catch(() => {});
 }
 
 export const DEFAULT_ESTDPOD_EPISODES = [
@@ -1599,6 +1652,8 @@ export function parseStructuredArticleContent(
     tldr,
     leadParagraph,
     sections,
+    introBlocks,
+    rawSections: nonEmptySections,
     pullQuote,
     entities,
     takeaways,
@@ -1925,52 +1980,44 @@ function getImageCanonicalKey(url) {
 }
 
 /**
- * Resolves an authentic, non-duplicating image for any story.
- * If multiple articles share a raw image, systematically assigns an unused thematic photo
- * from the subcategory catalog to guarantee 100% visual variety.
+ * Resolves the image for any story while strictly preserving the original published article image.
+ * Never mutates or replaces a valid `raw.image_url` across feed/detail/back navigation.
+ * Only falls back deterministically (based on article ID/URL/title) when `raw.image_url` is missing or known dead.
  */
 export function resolveUniqueArticleImage(raw, idx = 0) {
   const cat = raw.category || 'Tech';
   const subcat = raw.subcategory || 'General';
-  const rawId = raw.id || idx;
-  const numId = typeof rawId === 'number' ? rawId : parseInt(rawId, 10) || idx;
+  const rawImg = typeof raw.image_url === 'string' ? raw.image_url.trim() : '';
+  const rawKey = getImageCanonicalKey(rawImg);
 
-  let baseImg = raw.image_url;
+  if (rawImg && !KNOWN_DEAD_IMAGE_KEYS.has(rawKey)) {
+    return rawImg;
+  }
+
   const subcatPool = TOPIC_IMAGE_CATALOG[subcat] || [];
   const catPool = Object.keys(TOPIC_IMAGE_CATALOG)
     .filter((k) => k.toLowerCase().includes(cat.toLowerCase().slice(0, 4)))
     .flatMap((k) => TOPIC_IMAGE_CATALOG[k] || []);
   const catDefault = DEFAULT_CATEGORY_IMAGES[cat] || DEFAULT_CATEGORY_IMAGES.Tech;
 
-  const rawKey = getImageCanonicalKey(baseImg);
-  const isDuplicateOrMissing = !baseImg || _SEEN_FEED_IMAGE_KEYS.has(rawKey) || KNOWN_DEAD_IMAGE_KEYS.has(rawKey);
+  const seedStr = String(raw.id || raw.url || raw.title || raw.headline || idx);
+  let hash = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    hash = (hash * 31 + seedStr.charCodeAt(i)) | 0;
+  }
+  const absHash = Math.abs(hash);
 
-  if (isDuplicateOrMissing) {
-    // 1. Try finding an unseen image in the exact subcategory
-    let candidate = subcatPool.find((url) => {
-      const key = getImageCanonicalKey(url);
-      return !_SEEN_FEED_IMAGE_KEYS.has(key) && !KNOWN_DEAD_IMAGE_KEYS.has(key);
-    });
-
-    // 2. If subcategory pool exhausted, find an unseen image in the parent category pool
-    if (!candidate && catPool.length > 0) {
-      candidate = catPool.find((url) => {
-        const key = getImageCanonicalKey(url);
-        return !_SEEN_FEED_IMAGE_KEYS.has(key) && !KNOWN_DEAD_IMAGE_KEYS.has(key);
-      });
-    }
-
-    if (candidate) {
-      baseImg = candidate;
-    } else if (subcatPool.length > 0) {
-      baseImg = subcatPool[Math.abs(numId + idx) % subcatPool.length];
-    } else {
-      baseImg = catDefault;
-    }
+  const cleanSubPool = subcatPool.filter((u) => !KNOWN_DEAD_IMAGE_KEYS.has(getImageCanonicalKey(u)));
+  if (cleanSubPool.length > 0) {
+    return cleanSubPool[absHash % cleanSubPool.length];
   }
 
-  _SEEN_FEED_IMAGE_KEYS.add(getImageCanonicalKey(baseImg));
-  return baseImg;
+  const cleanCatPool = catPool.filter((u) => !KNOWN_DEAD_IMAGE_KEYS.has(getImageCanonicalKey(u)));
+  if (cleanCatPool.length > 0) {
+    return cleanCatPool[absHash % cleanCatPool.length];
+  }
+
+  return catDefault;
 }
 
 export function getTopicFallbackImage(category, subcategory, id = 0) {

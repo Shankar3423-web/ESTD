@@ -81,9 +81,10 @@ REQUIRED ESTD PUBLICATION ARTICLE STRUCTURE & QUALITY STANDARDS:
    - A substantive 2-3 paragraph executive brief (minimum 50 characters) summarizing the core development, key players/figures, and primary significance.
 4. ARTICLE BODY (CONTENT):
    - COMPLETE, IN-DEPTH PUBLICATION ARTICLE preserving ALL specific facts, scores, statistics, names, dates, quotes, and sequences from the source.
-   - Do NOT drop match details, named individuals, financial figures, or sub-events present in the source.
-   - When sufficient source material exists, target approximately 600 to 1,500 words.
-   - For concise source material, provide a thorough, complete account without artificially padding or fabricating unsupported facts.
+   - Do NOT drop match details, named individuals, financial figures, methodology details, or sub-events present in the source.
+   - Target approximately 600 to 1,500 words whenever full source material is available.
+   - Even when source text is concise, unpack every confirmed detail, background mechanism, named citation, and practical implication across well-developed paragraphs without padding with negative meta-statements (NEVER write "The source does not provide...", "cannot be confirmed from the report", or "no further details were given").
+   - Focus strictly on what IS known and documented in the source rather than writing sections about what is missing.
    - Structure the article logically using `### Section Heading` headings tailored directly to the story:
      * Sports: Match Overview / First Innings or Opening Phase / Turning Point / Decisive Phase or Chase / Key Player Performances
      * Tech: What Was Announced / Technical & Product Details / Market & Competitive Context / Deployment & Outlook

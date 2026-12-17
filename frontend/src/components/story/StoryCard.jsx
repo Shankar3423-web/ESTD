@@ -15,6 +15,7 @@ import {
   toggleStoryLike,
   isStoryLikedLocally,
   setStoryLikedLocally,
+  prefetchStoryVideos,
 } from '../../api/estdApi';
 import { trackArticleRead } from '../../utils/readingHistory';
 
@@ -142,6 +143,8 @@ const StoryCard = memo(function StoryCard({
         cursor: 'pointer',
       }}
       onClick={handleOpenStory}
+      onMouseEnter={() => prefetchStoryVideos(story.id)}
+      onFocus={() => prefetchStoryVideos(story.id)}
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.key === 'Enter') handleOpenStory(e);

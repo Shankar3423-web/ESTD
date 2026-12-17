@@ -7,15 +7,94 @@ real YouTube video metadata matching the exact news headline and topic.
 import json
 import logging
 import re
+import threading
+import time
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
 import httpx
 
 logger = logging.getLogger("estd.step9.video_service")
 
 # In-memory persistent cache for resolved video rails keyed by article_id
 _VIDEO_CACHE: Dict[int, List[Dict[str, Any]]] = {}
+_VIDEO_CACHE_TS: Dict[int, float] = {}
 _SEARCH_QUERY_CACHE: Dict[str, List[Dict[str, Any]]] = {}
+
+_CACHE_TTL_SECONDS = 24 * 3600  # 24 hours
+_DISK_CACHE_FILE = Path(__file__).resolve().parents[2] / ".cache" / "video_rail_cache.json"
+
+_CACHE_LOCK = threading.Lock()
+_ARTICLE_LOCKS: Dict[int, threading.Lock] = {}
+_QUERY_LOCKS: Dict[str, threading.Lock] = {}
+_PREWARM_IN_FLIGHT: Set[int] = set()
+_PREWARM_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="estd-video-prewarm")
+
+_SHARED_HTTP_CLIENT: Optional[httpx.Client] = None
+_HTTP_CLIENT_LOCK = threading.Lock()
+
+
+def _get_http_client() -> httpx.Client:
+    """Return a shared connection-pooled httpx.Client to eliminate repeated TLS handshakes."""
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is None:
+        with _HTTP_CLIENT_LOCK:
+            if _SHARED_HTTP_CLIENT is None:
+                _SHARED_HTTP_CLIENT = httpx.Client(
+                    timeout=httpx.Timeout(2.0, connect=1.0),
+                    follow_redirects=True,
+                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+                )
+    return _SHARED_HTTP_CLIENT
+
+
+def _load_disk_cache() -> None:
+    """Hydrate in-memory video rail cache from disk on startup."""
+    if not _DISK_CACHE_FILE.exists():
+        return
+    try:
+        raw = json.loads(_DISK_CACHE_FILE.read_text(encoding="utf-8"))
+        now = time.time()
+        loaded = 0
+        for key_str, entry in (raw or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            ts = float(entry.get("ts", 0))
+            rail = entry.get("rail")
+            if now - ts < _CACHE_TTL_SECONDS and isinstance(rail, list) and len(rail) == 5:
+                aid = int(key_str)
+                _VIDEO_CACHE[aid] = rail
+                _VIDEO_CACHE_TS[aid] = ts
+                loaded += 1
+        if loaded:
+            logger.info(f"[VIDEO_CACHE] Loaded {loaded} cached story video rails from disk")
+    except Exception as exc:
+        logger.debug(f"[VIDEO_CACHE] Disk cache load skipped: {exc}")
+
+
+def _persist_disk_cache() -> None:
+    """Persist recent video rails to disk asynchronously/safely."""
+    try:
+        _DISK_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        with _CACHE_LOCK:
+            # Keep most recent 250 entries to stay compact
+            sorted_ids = sorted(
+                _VIDEO_CACHE.keys(),
+                key=lambda k: _VIDEO_CACHE_TS.get(k, now),
+                reverse=True,
+            )[:250]
+            payload = {
+                str(k): {"ts": _VIDEO_CACHE_TS.get(k, now), "rail": _VIDEO_CACHE[k]}
+                for k in sorted_ids
+            }
+        _DISK_CACHE_FILE.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception as exc:
+        logger.debug(f"[VIDEO_CACHE] Disk cache save skipped: {exc}")
+
+
+_load_disk_cache()
 
 # Canonical 5 perspective roles in ESTD
 CANONICAL_ROLES = ["Official", "Broadcast", "Analysis", "Creator", "Fan"]   
@@ -75,7 +154,7 @@ def clean_headline_for_search(title: str) -> str:
     return cleaned
 
 
-def search_youtube_videos(query: str, max_results: int = 10, timeout: float = 2.5) -> List[Dict[str, Any]]:
+def search_youtube_videos(query: str, max_results: int = 10, timeout: float = 2.0) -> List[Dict[str, Any]]:
     """Query YouTube public search and extract structured video items (video_id, title, channel, duration, etc.)."""
     clean_q = clean_headline_for_search(query)
     if not clean_q:
@@ -85,29 +164,35 @@ def search_youtube_videos(query: str, max_results: int = 10, timeout: float = 2.
     if clean_q in _SEARCH_QUERY_CACHE:
         return _SEARCH_QUERY_CACHE[clean_q][:max_results]
 
-    encoded_query = urllib.parse.quote_plus(clean_q)
-    url = f"https://www.youtube.com/results?search_query={encoded_query}"
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/124.0.0.0 Safari/537.36"
-        ),
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    }
+    with _CACHE_LOCK:
+        q_lock = _QUERY_LOCKS.setdefault(clean_q, threading.Lock())
 
-    try:
-        client_timeout = httpx.Timeout(timeout, connect=1.5)
-        with httpx.Client(timeout=client_timeout, follow_redirects=True) as client:
-            resp = client.get(url, headers=headers)
+    with q_lock:
+        if clean_q in _SEARCH_QUERY_CACHE:
+            return _SEARCH_QUERY_CACHE[clean_q][:max_results]
+
+        encoded_query = urllib.parse.quote_plus(clean_q)
+        url = f"https://www.youtube.com/results?search_query={encoded_query}"
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+
+        try:
+            client = _get_http_client()
+            resp = client.get(url, headers=headers, timeout=httpx.Timeout(timeout, connect=1.0))
             if resp.status_code != 200:
                 logger.warning(f"YouTube search returned status {resp.status_code} for query: {clean_q}")
                 return []
             html = resp.text
-    except Exception as exc:
-        logger.warning(f"YouTube search request error for '{clean_q}': {exc}")
-        return []
+        except Exception as exc:
+            logger.warning(f"YouTube search request error for '{clean_q}': {exc}")
+            return []
 
     videos: List[Dict[str, Any]] = []
 
@@ -193,33 +278,33 @@ def search_youtube_videos(query: str, max_results: int = 10, timeout: float = 2.
         except Exception as parse_exc:
             logger.debug(f"JSON parsing ytInitialData failed: {parse_exc}")
 
-    # Fallback: Extract video IDs via regex if json parsing found nothing
-    if not videos:
-        found_ids = re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
-        seen = set()
-        for vid in found_ids:
-            if vid not in seen:
-                seen.add(vid)
-                videos.append(
-                    {
-                        "video_id": vid,
-                        "title": f"{clean_q} — Verified Coverage",
-                        "channel": "YouTube Coverage",
-                        "duration": "3:30",
-                        "views": "150K views",
-                        "summary": f"Video report and perspective covering {clean_q}.",
-                        "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                        "url": f"https://www.youtube.com/watch?v={vid}",
-                        "embed_url": f"https://www.youtube-nocookie.com/embed/{vid}",
-                    }
-                )
-                if len(videos) >= max_results:
-                    break
+        # Fallback: Extract video IDs via regex if json parsing found nothing
+        if not videos:
+            found_ids = re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+            seen = set()
+            for vid in found_ids:
+                if vid not in seen:
+                    seen.add(vid)
+                    videos.append(
+                        {
+                            "video_id": vid,
+                            "title": f"{clean_q} — Verified Coverage",
+                            "channel": "YouTube Coverage",
+                            "duration": "3:30",
+                            "views": "150K views",
+                            "summary": f"Video report and perspective covering {clean_q}.",
+                            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                            "url": f"https://www.youtube.com/watch?v={vid}",
+                            "embed_url": f"https://www.youtube-nocookie.com/embed/{vid}",
+                        }
+                    )
+                    if len(videos) >= max_results:
+                        break
 
-    if videos:
-        _SEARCH_QUERY_CACHE[clean_q] = videos
+        if videos:
+            _SEARCH_QUERY_CACHE[clean_q] = videos
 
-    return videos
+        return videos[:max_results]
 
 
 def build_fallback_perspective(
@@ -265,64 +350,118 @@ def resolve_story_video_rail(
 ) -> List[Dict[str, Any]]:
     """Produce the verified 5-angle video rail (Official, Broadcast, Analysis, Creator, Fan) for a story.
     
-    Guarantees every video is 100% pertinent to the story headline and context.
+    Uses single-flight per-article locking and disk+memory caching so concurrent opens never duplicate work.
     """
     if not force_refresh and article_id in _VIDEO_CACHE:
         return _VIDEO_CACHE[article_id]
 
-    cleaned_title = clean_headline_for_search(title)
-    discovered_videos = search_youtube_videos(cleaned_title, max_results=5)
+    with _CACHE_LOCK:
+        art_lock = _ARTICLE_LOCKS.setdefault(article_id, threading.Lock())
 
-    perspectives: List[Dict[str, Any]] = []
+    with art_lock:
+        if not force_refresh and article_id in _VIDEO_CACHE:
+            return _VIDEO_CACHE[article_id]
 
-    for idx, role in enumerate(CANONICAL_ROLES):
-        role_defaults = ROLE_DEFAULTS.get(role, ROLE_DEFAULTS["Official"])
-        role_lower = role.lower()
+        cleaned_title = clean_headline_for_search(title)
+        discovered_videos = search_youtube_videos(cleaned_title, max_results=5)
 
-        if idx < len(discovered_videos):
-            vid = discovered_videos[idx]
-            # Use real YouTube video title and details
-            video_title = vid["title"]
-            # If the scraped title is overly generic, combine with headline
-            if len(video_title) < 15 or video_title.lower() == cleaned_title.lower():
-                video_title = f"{cleaned_title} — {role_defaults['title_suffix']}"
+        perspectives: List[Dict[str, Any]] = []
 
-            perspectives.append(
-                {
-                    "id": f"{article_id}-v{idx + 1}-{role_lower}",
-                    "role": role,
-                    "type": role,
-                    "title": video_title,
-                    "source": vid["channel"] or f"{source_name or 'Verified'} Wire",
-                    "duration": vid["duration"],
-                    "platform": "YouTube Feed",
-                    "videoId": vid["video_id"],
-                    "url": vid["url"],
-                    "embedUrl": vid["embed_url"],
-                    "videoStreamUrl": "https://vjs.zencdn.net/v/oceans.mp4",
-                    "thumbnail": vid["thumbnail"],
-                    "summary": vid["summary"] or role_defaults["summary"],
-                    "views": vid["views"],
-                }
-            )
-        else:
-            # Construct a dynamic search-backed perspective for this angle
-            perspectives.append(
-                build_fallback_perspective(
-                    article_id=article_id,
-                    role=role,
-                    headline=cleaned_title or title,
-                    category=category,
-                    subcategory=subcategory or "General",
-                    source_name=source_name or "Verified Source",
-                    index=idx,
+        for idx, role in enumerate(CANONICAL_ROLES):
+            role_defaults = ROLE_DEFAULTS.get(role, ROLE_DEFAULTS["Official"])
+            role_lower = role.lower()
+
+            if idx < len(discovered_videos):
+                vid = discovered_videos[idx]
+                video_title = vid["title"]
+                if len(video_title) < 15 or video_title.lower() == cleaned_title.lower():
+                    video_title = f"{cleaned_title} — {role_defaults['title_suffix']}"
+
+                perspectives.append(
+                    {
+                        "id": f"{article_id}-v{idx + 1}-{role_lower}",
+                        "role": role,
+                        "type": role,
+                        "title": video_title,
+                        "source": vid["channel"] or f"{source_name or 'Verified'} Wire",
+                        "duration": vid["duration"],
+                        "platform": "YouTube Feed",
+                        "videoId": vid["video_id"],
+                        "url": vid["url"],
+                        "embedUrl": vid["embed_url"],
+                        "videoStreamUrl": "https://vjs.zencdn.net/v/oceans.mp4",
+                        "thumbnail": vid["thumbnail"],
+                        "summary": vid["summary"] or role_defaults["summary"],
+                        "views": vid["views"],
+                    }
                 )
-            )
+            else:
+                perspectives.append(
+                    build_fallback_perspective(
+                        article_id=article_id,
+                        role=role,
+                        headline=cleaned_title or title,
+                        category=category,
+                        subcategory=subcategory or "General",
+                        source_name=source_name or "Verified Source",
+                        index=idx,
+                    )
+                )
 
-    _VIDEO_CACHE[article_id] = perspectives
-    return perspectives
+        with _CACHE_LOCK:
+            _VIDEO_CACHE[article_id] = perspectives
+            _VIDEO_CACHE_TS[article_id] = time.time()
+
+        # Persist only when real YouTube videos were discovered (so transient offline fallbacks can recover)
+        if discovered_videos:
+            _PREWARM_EXECUTOR.submit(_persist_disk_cache)
+
+        return perspectives
 
 
 def get_cached_video_rail(article_id: int) -> Optional[List[Dict[str, Any]]]:
     """Retrieve already-cached video rail for an article without refetching."""
     return _VIDEO_CACHE.get(article_id)
+
+
+def _prewarm_single_article(art_info: Dict[str, Any]) -> None:
+    aid = art_info["id"]
+    try:
+        resolve_story_video_rail(
+            article_id=aid,
+            title=art_info["title"],
+            category=art_info["category"],
+            subcategory=art_info.get("subcategory"),
+            source_name=art_info.get("source_name"),
+            force_refresh=False,
+        )
+    except Exception:
+        pass
+    finally:
+        with _CACHE_LOCK:
+            _PREWARM_IN_FLIGHT.discard(aid)
+
+
+def prewarm_video_rails_async(articles: List[Any], max_items: int = 6) -> None:
+    """Background-warm video rails for uncached articles so clicking any card feels instant."""
+    queued = 0
+    for art in articles:
+        if queued >= max_items:
+            break
+        aid = getattr(art, "id", None)
+        title = getattr(art, "title", None)
+        if not aid or not title:
+            continue
+        with _CACHE_LOCK:
+            if aid in _VIDEO_CACHE or aid in _PREWARM_IN_FLIGHT:
+                continue
+            _PREWARM_IN_FLIGHT.add(aid)
+        info = {
+            "id": aid,
+            "title": title,
+            "category": getattr(art, "category", "Tech"),
+            "subcategory": getattr(art, "subcategory", None),
+            "source_name": getattr(art, "source_name", None),
+        }
+        _PREWARM_EXECUTOR.submit(_prewarm_single_article, info)
+        queued += 1

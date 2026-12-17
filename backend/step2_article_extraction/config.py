@@ -32,16 +32,15 @@ class ExtractionConfig(BaseSettings):
     )
 
     # Content sufficiency thresholds
-    # Reason: News snippets are typically 50-150 characters (1-2 sentences).
-    # Full articles or substantive content contain sustained prose of at least 250 characters
-    # and at least 40 words without truncation indicators.
+    # Reason: Feed previews are often 200-500 chars; require >= 1200 chars / 180 words
+    # and prefer full webpage extraction so articles contain complete context.
     min_content_chars: int = Field(
-        default=250,
+        default=1200,
         alias="EXTRACTION_MIN_CONTENT_CHARS",
         description="Minimum character length for text to be considered a sufficient article body.",
     )
     min_content_words: int = Field(
-        default=40,
+        default=180,
         alias="EXTRACTION_MIN_CONTENT_WORDS",
         description="Minimum word count for text to be considered a sufficient article body.",
     )
@@ -54,7 +53,7 @@ class ExtractionConfig(BaseSettings):
     )
 
     prefer_scrape_for_news_feeds: bool = Field(
-        default=False,
+        default=True,
         alias="EXTRACTION_PREFER_SCRAPE_FOR_FEEDS",
         description="Whether to prioritize scraping webpage content over brief feed summaries.",
     )

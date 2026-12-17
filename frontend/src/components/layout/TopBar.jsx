@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, X, Activity, User, SlidersHorizontal, ArrowLeft, LayoutGrid, Zap } from 'lucide-react';
 import { useFollowedCategories } from '../../utils/followedCategories';
@@ -29,6 +29,33 @@ export default function TopBar({
   })();
 
   const isStoryPage = location.pathname.startsWith('/story/');
+
+  useEffect(() => {
+    if (!isStoryPage) {
+      try {
+        sessionStorage.setItem('estd_last_feed_path', `${location.pathname}${location.search || ''}`);
+      } catch {}
+    }
+  }, [isStoryPage, location.pathname, location.search]);
+
+  const handleBackToFeed = () => {
+    if (location.state?.from) {
+      navigate(location.state.from);
+      return;
+    }
+    try {
+      const savedPath = sessionStorage.getItem('estd_last_feed_path');
+      if (savedPath && !savedPath.startsWith('/story/')) {
+        navigate(savedPath);
+        return;
+      }
+    } catch {}
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate('/');
+    }
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -61,8 +88,8 @@ export default function TopBar({
           <button
             type="button"
             className="topbar-back-btn"
-            onClick={() => navigate('/')}
-            title="Return to news feed"
+            onClick={handleBackToFeed}
+            title="Return to previous feed"
           >
             <ArrowLeft size={14} />
             <span>Back to Feed</span>

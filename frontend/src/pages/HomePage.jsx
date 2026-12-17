@@ -289,7 +289,7 @@ export default function HomePage({
               <button
                 type="button"
                 className={`home-view-toggle-btn ${viewMode === 'inshorts' ? 'active' : ''}`}
-                onClick={() => handleSetViewMode('inshorts')}
+                onClick={() => navigate('/inshorts')}
                 title="Inshorts-style Card-by-Card Quick Read"
               >
                 <Zap size={14} />

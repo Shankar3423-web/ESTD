@@ -13,8 +13,8 @@ import {
   Clock,
   Sparkles,
   Heart,
-  ChevronUp,
-  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   RotateCcw,
   LayoutGrid,
   ShieldCheck,
@@ -405,7 +405,13 @@ export default function InshortsDeskReader({
 
   // Clean brief: strip redundant headline prefix if duplicated in raw text, and strip markdown headers
   const cleanBrief = useMemo(() => {
-    const raw = activeStory?.brief || activeStory?.contentSnippet || activeStory?.content || '';
+    const raw =
+      activeStory?.brief ||
+      activeStory?.summary ||
+      activeStory?.description ||
+      activeStory?.contentSnippet ||
+      activeStory?.content ||
+      '';
     const headline = (activeStory?.headline || '').trim();
     if (!raw) return '';
     let text = raw.trim().replace(/^#+\s*/, '');
@@ -621,31 +627,23 @@ export default function InshortsDeskReader({
             <span>{isPlayingAudio ? 'Stop Audio' : 'Listen Brief (60s)'}</span>
             {isPlayingAudio && <span className="audio-wave-pulse" style={{ backgroundColor: accentColor }} />}
           </button>
-
-          <div className="inshorts-nav-arrows">
-            <button
-              type="button"
-              className="inshorts-nav-arrow-btn"
-              onClick={handlePrev}
-              disabled={currentIndex === 0}
-              title="Previous Story (↑ or K)"
-            >
-              <ChevronUp size={16} />
-            </button>
-            <button
-              type="button"
-              className="inshorts-nav-arrow-btn"
-              onClick={handleNext}
-              title="Next Story (↓ or J)"
-            >
-              <ChevronDown size={16} />
-            </button>
-          </div>
         </div>
       </div>
 
       {/* 2. THE MAIN INSHORTS DESKTOP CARD (Split Media + Editorial Contract) */}
-      <article
+      <div className="inshorts-card-stage">
+        <button
+          type="button"
+          className="inshorts-side-nav-btn inshorts-side-nav-left"
+          onClick={handlePrev}
+          disabled={currentIndex === 0}
+          title="Previous Story (↑ or K)"
+          aria-label="Previous Story"
+        >
+          <ChevronLeft size={22} />
+        </button>
+
+        <article
         className="inshorts-desk-card"
         style={{
           '--card-accent': accentColor,
@@ -782,11 +780,13 @@ export default function InshortsDeskReader({
           </h2>
 
           {/* The One-Paragraph Summary (50-70 words) */}
-          <div className="inshorts-summary-box">
-            <p className="inshorts-summary-text" title={cleanBrief}>
-              {cleanBrief}
-            </p>
-          </div>
+          {cleanBrief && (
+            <div className="inshorts-summary-box">
+              <p className="inshorts-summary-text" title={cleanBrief}>
+                {cleanBrief}
+              </p>
+            </div>
+          )}
 
           {/* Context in 4 Beats (Chronological Timeline Arc) */}
           <div className="inshorts-beats-preview">
@@ -863,29 +863,20 @@ export default function InshortsDeskReader({
                 <span>Watch</span>
               </button>
             </div>
-
-            {/* Dedicated Keyboard Shortcuts Status Bar */}
-            <div className="inshorts-shortcuts-hint" aria-label="Keyboard Navigation Shortcuts">
-              <span className="inshorts-shortcuts-label">Keys:</span>
-              <span className="inshorts-shortcut-item">
-                <kbd>↓</kbd> / <kbd>J</kbd> Next
-              </span>
-              <span className="inshorts-shortcut-item">
-                <kbd>↑</kbd> / <kbd>K</kbd> Prev
-              </span>
-              <span className="inshorts-shortcut-item">
-                <kbd>S</kbd> Save
-              </span>
-              <span className="inshorts-shortcut-item">
-                <kbd>Space</kbd> Audio
-              </span>
-              <span className="inshorts-shortcut-item">
-                <kbd>Enter</kbd> Full Story
-              </span>
-            </div>
           </div>
         </div>
-      </article>
+        </article>
+
+        <button
+          type="button"
+          className="inshorts-side-nav-btn inshorts-side-nav-right"
+          onClick={handleNext}
+          title="Next Story (↓ or J)"
+          aria-label="Next Story"
+        >
+          <ChevronRight size={22} />
+        </button>
+      </div>
 
       {/* VIDEO MODAL FOR 5-ANGLE PERSPECTIVES */}
       {isVideoModalOpen && (

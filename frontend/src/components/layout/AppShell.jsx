@@ -140,11 +140,15 @@ export default function AppShell({ savedStories, onToggleSave, onListen }) {
           systemOverview={overview}
         />
 
-        {/* The Live page has its own ticker, so show the shared wire elsewhere only. */}
-        {location.pathname.replace(/\/+$/, '') !== '/live' && <BreakingTickerBar />}
+        {/* The Live page, Inshorts page, and open article pages should not show the shared Live Wire ticker. */}
+        {!['/live', '/inshorts'].includes(location.pathname.replace(/\/+$/, '')) &&
+          !location.pathname.startsWith('/story/') && <BreakingTickerBar />}
 
         {/* Content Viewport */}
-        <main className="content-viewport" id="main-content">
+        <main
+          className={`content-viewport ${location.pathname.replace(/\/+$/, '') === '/inshorts' ? 'inshorts-locked' : ''}`}
+          id="main-content"
+        >
           <React.Suspense
             fallback={
               <div

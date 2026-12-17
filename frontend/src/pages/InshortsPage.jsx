@@ -30,7 +30,7 @@ export default function InshortsPage({
 
   const [selectedCategory, setSelectedCategory] = useState(initialCategory);
   const [stories, setStories] = useState(() =>
-    getCachedStories({ category: initialCategory === 'All' ? undefined : initialCategory, limit: 60 })
+    getCachedStories({ category: initialCategory === 'All' ? undefined : initialCategory, limit: 200 })
   );
   const [loading, setLoading] = useState(() => stories.length === 0);
   const [error, setError] = useState(null);
@@ -47,7 +47,7 @@ export default function InshortsPage({
     let isMounted = true;
     const cached = getCachedStories({
       category: selectedCategory === 'All' ? undefined : selectedCategory,
-      limit: 60,
+      limit: 200,
     });
     if (cached.length > 0) {
       setStories(cached);
@@ -60,7 +60,7 @@ export default function InshortsPage({
       setError(null);
       try {
         if (selectedCategory === 'All') {
-          const allStories = await fetchStories({ limit: 150 });
+          const allStories = await fetchStories({ limit: 200 });
           const byCat = {};
           for (const s of allStories) {
             const cat = s.category || 'General';
@@ -77,9 +77,9 @@ export default function InshortsPage({
               }
             }
           }
-          if (isMounted) setStories(mixed.length > 0 ? mixed.slice(0, 60) : allStories.slice(0, 60));
+          if (isMounted) setStories(mixed.length > 0 ? mixed : allStories);
         } else {
-          const data = await fetchStories({ category: selectedCategory, limit: 30 });
+          const data = await fetchStories({ category: selectedCategory, limit: 200 });
           if (isMounted) setStories(data);
         }
       } catch (err) {
@@ -109,6 +109,17 @@ export default function InshortsPage({
   const handleNextCategory = () => {
     handleCategoryChange(nextCategory);
   };
+
+  useEffect(() => {
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, []);
 
   return (
     <div className="inshorts-page-wrapper">

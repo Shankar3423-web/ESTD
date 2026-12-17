@@ -68,7 +68,8 @@ export default function CategoryPage({
   const glowColor = categoryMeta.glow || `${accentColor}33`;
 
   // Instant synchronous cache resolution: 0ms initial render without blank screen
-  const initialCategoryStories = getCachedStories({ category: canonicalName });
+  const rawInitial = getCachedStories({ category: canonicalName });
+  const initialCategoryStories = rawInitial.length >= 50 ? rawInitial : [];
   const [subcategories, setSubcategories] = useState(
     SUBCATEGORIES_BY_CATEGORY[canonicalName] || []
   );
@@ -145,9 +146,9 @@ export default function CategoryPage({
     let isMounted = true;
     let lastFetchedAt = 0;
 
-    // Instantly show cached category stories if available (no blank screen, no skeleton flash)
+    // Only show cached category stories if we have a full category fetch (>= 50), not a partial Home-feed slice
     const cached = getCachedStories({ category: canonicalName });
-    if (cached.length > 0) {
+    if (cached.length >= 50) {
       setCategoryStories(cached);
       setStories(filterStoriesBySubcategory(cached, selectedSubcategory));
       setLoading(false);
@@ -181,8 +182,8 @@ export default function CategoryPage({
       }
     }
 
-    // Force-refresh when initial cache is smaller than 200 so full 200 category articles always load
-    loadCategoryFeed(cached.length > 0 && cached.length < 200);
+    // Always force-refresh on category open so the latest 200 articles load immediately
+    loadCategoryFeed(true);
 
     const pollInterval = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {

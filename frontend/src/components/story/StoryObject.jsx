@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   ArrowLeft,
   Bookmark,
@@ -14,31 +14,31 @@ import {
   Clock,
   Volume2,
   VolumeX,
-  Database,
   Sparkles,
   Layers,
-  Globe,
   Flame,
   Zap,
   CheckCircle2,
-  Quote,
-  TrendingUp,
-  Radio,
-  Type,
   ArrowUp,
+  ArrowRight,
   Hash,
+  Play,
+  Calendar,
+  BookOpen,
+  TrendingUp,
+  List,
+  Quote,
 } from 'lucide-react';
 import ImageWithFallback from '../common/ImageWithFallback';
-import ImpactChips from './ImpactChips';
-import VideoRail from './VideoRail';
 import VideoModalPlayer from './VideoModalPlayer';
-import ListenPlayer from './ListenPlayer';
 import ErrorState from '../common/ErrorState';
 import FlashBiteModal from './FlashBiteModal';
-import { formatCleanHeadline, formatCleanTopicName } from '../../utils/flashBitesUtils';
+import { formatCleanHeadline } from '../../utils/flashBitesUtils';
 import {
   fetchStoryById,
   fetchStories,
+  fetchStoryVideos,
+  getCachedStoryVideos,
   toggleStoryLike,
   fetchStoryLikes,
   parseStructuredArticleContent,
@@ -48,26 +48,44 @@ import {
 import { getCategoryMeta, slugify } from '../../constants/taxonomy';
 import { trackArticleRead } from '../../utils/readingHistory';
 
-/**
- * StoryObject: The Ultimate Gen-Z News Reading Experience
- *
- * Implements a world-class, engaging, and unique editorial layout:
- * 1. Top Navigation Bar with Back-to-feed & Prev/Next Story Switcher
- * 2. High-Impact Category & Byline Header with Live Reading Time & Verification Pill
- * 3. 16:9 Cinematic Hero Media Frame with Ambient Glow & Floating Video Perspectives Pill
- * 4. "⚡ THE QUICK DROP" (Gen Z TL;DR Executive Brief with Integrated Impact Chips)
- * 5. Multi-Source Video Perspectives Rail (5 Perspectives: Official, Broadcast, Analysis, Creator, Fan)
- * 6. Story Arc: "Context in 4 Beats" (Clean Chronological Milestones)
- * 7. "The Deep Dive" (Structured Journalistic Intelligence Report):
- *    - 4-Card Key Fact Indicators Grid (Domain, Reporter, Pipeline Status, Scope)
- *    - Editorial Drop-cap Lead Paragraph
- *    - Neon Gen-Z Pull Quote Card
- *    - Crisp, Formatted Article Paragraphs (Zero ASCII garbage, zero raw URLs)
- *    - "The Bottom Line" Skimmable Key Takeaways Checklist
- * 8. Cultural Pulse & Community Reaction Card
- * 9. Interactive Live Reaction / Like Dock
- * 10. Sticky Sidebar with Story Actions, Subcategory Discovery & Provenance
- */
+const PERSPECTIVE_ROLE_STYLES = {
+  official: {
+    label: 'Official',
+    color: '#22D3EE',
+    bg: 'rgba(34, 211, 238, 0.14)',
+    border: 'rgba(34, 211, 238, 0.45)',
+    thumbBorder: 'rgba(239, 68, 68, 0.65)',
+  },
+  broadcast: {
+    label: 'Broadcast',
+    color: '#C084FC',
+    bg: 'rgba(168, 85, 247, 0.16)',
+    border: 'rgba(168, 85, 247, 0.45)',
+    thumbBorder: 'rgba(34, 197, 94, 0.6)',
+  },
+  analysis: {
+    label: 'Analysis',
+    color: '#FBBF24',
+    bg: 'rgba(251, 191, 36, 0.14)',
+    border: 'rgba(251, 191, 36, 0.45)',
+    thumbBorder: 'rgba(56, 189, 248, 0.6)',
+  },
+  creator: {
+    label: 'Creator',
+    color: '#A78BFA',
+    bg: 'rgba(139, 92, 246, 0.16)',
+    border: 'rgba(139, 92, 246, 0.45)',
+    thumbBorder: 'rgba(168, 85, 247, 0.6)',
+  },
+  fan: {
+    label: 'Fan Pulse',
+    color: '#34D399',
+    bg: 'rgba(16, 185, 129, 0.14)',
+    border: 'rgba(16, 185, 129, 0.45)',
+    thumbBorder: 'rgba(16, 185, 129, 0.6)',
+  },
+};
+
 export default function StoryObject({
   savedStories = [],
   onToggleSave,
@@ -80,17 +98,22 @@ export default function StoryObject({
 
   // Instant 0ms render from router state or memory cache
   const locationStory = location.state?.story;
-  const initialStory = (locationStory && String(locationStory.id) === String(storyId))
-    ? locationStory
-    : getCachedStoryById(storyId);
+  const initialStory =
+    locationStory && String(locationStory.id) === String(storyId)
+      ? locationStory
+      : getCachedStoryById(storyId);
 
   const [story, setStory] = useState(initialStory || null);
+  const initialVideos =
+    getCachedStoryVideos(storyId) ||
+    (initialStory?.videoRail?.length ? initialStory.videoRail : []);
+  const [sidebarVideos, setSidebarVideos] = useState(initialVideos);
+  const [isLoadingVideos, setIsLoadingVideos] = useState(initialVideos.length === 0);
   const [loading, setLoading] = useState(!initialStory);
   const [isHydratingFull, setIsHydratingFull] = useState(false);
   const [hydrationError, setHydrationError] = useState(null);
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
-  const [quoteCopied, setQuoteCopied] = useState(false);
   const [allStories, setAllStories] = useState(() => getCachedStories({ limit: 60 }) || []);
 
   // Video Modal State
@@ -100,18 +123,30 @@ export default function StoryObject({
   // 60-Second Flash Bite Modal State
   const [isFlashModalOpen, setIsFlashModalOpen] = useState(false);
 
-  // Audio speech player active state
-  const shouldListen = new URLSearchParams(location.search).get('listen') === 'true';
-  const [showAudioPlayer, setShowAudioPlayer] = useState(shouldListen);
-
   // Interactive Likes State
   const [likesCount, setLikesCount] = useState(initialStory?.likesCount || 0);
   const [hasLiked, setHasLiked] = useState(false);
   const [isLiking, setIsLiking] = useState(false);
 
-  // Reader Customization & Audio Briefing State
-  const [fontSize, setFontSize] = useState('md'); // 'sm' | 'md' | 'lg'
+  // Audio Briefing State (article body locked to compact small size)
   const [isSpeaking, setIsSpeaking] = useState(false);
+
+  // Adaptive Right Sidebar Exact-Height Balancing & Reading Progress
+  const articleRef = useRef(null);
+  const leftStackRef = useRef(null);
+  const sidebarStackRef = useRef(null);
+  const lastArticleHeightRef = useRef(0);
+  const [fitState, setFitState] = useState({
+    bottomLocation: 'sidebar',
+    suggestionLimit: 3,
+    outline: false,
+    trending: 0,
+    quote: false,
+    tldr: false,
+    done: false,
+  });
+  const [readProgress, setReadProgress] = useState(0);
+  const [activeSectionIdx, setActiveSectionIdx] = useState(0);
 
   useEffect(() => {
     return () => {
@@ -124,10 +159,24 @@ export default function StoryObject({
   useEffect(() => {
     let isMounted = true;
 
-    // Fast check for cached story
-    const currentCached = (location.state?.story && String(location.state.story.id) === String(storyId))
-      ? location.state.story
-      : getCachedStoryById(storyId);
+    const currentCached =
+      location.state?.story && String(location.state.story.id) === String(storyId)
+        ? location.state.story
+        : getCachedStoryById(storyId);
+
+    const cachedVideos =
+      getCachedStoryVideos(storyId) ||
+      (currentCached?.videoRail?.length && !String(currentCached.videoRail[0]?.videoId || '').startsWith('yt_search_')
+        ? currentCached.videoRail
+        : null);
+
+    if (cachedVideos && cachedVideos.length > 0) {
+      setSidebarVideos(cachedVideos);
+      setIsLoadingVideos(false);
+    } else {
+      setSidebarVideos([]);
+      setIsLoadingVideos(true);
+    }
 
     if (currentCached) {
       setStory(currentCached);
@@ -138,10 +187,24 @@ export default function StoryObject({
       setLoading(true);
     }
 
-    // Instantly hydrate feed stories from cache if empty
     const cachedList = getCachedStories({ limit: 60 });
     if (cachedList && cachedList.length > 0) {
       setAllStories(cachedList);
+    }
+
+    // Fire Step 9 video discovery IMMEDIATELY in parallel (zero waterfall lag)
+    if (!cachedVideos || cachedVideos.length === 0) {
+      fetchStoryVideos(storyId)
+        .then((freshRail) => {
+          if (!isMounted) return;
+          if (Array.isArray(freshRail) && freshRail.length > 0) {
+            setSidebarVideos(freshRail);
+          }
+          setIsLoadingVideos(false);
+        })
+        .catch(() => {
+          if (isMounted) setIsLoadingVideos(false);
+        });
     }
 
     async function loadStory() {
@@ -157,6 +220,10 @@ export default function StoryObject({
           const data = await fetchStoryById(storyId);
           if (isMounted) {
             setStory(data);
+            if (data?.videoRail?.length > 0 && !String(data.videoRail[0]?.videoId || '').startsWith('yt_search_')) {
+              setSidebarVideos((prev) => (prev.length > 0 ? prev : data.videoRail));
+              setIsLoadingVideos(false);
+            }
             trackArticleRead(data);
             setLikesCount(data.likesCount || 0);
             setLoading(false);
@@ -182,7 +249,6 @@ export default function StoryObject({
         }
       }
 
-      // Fetch feed stories for adjacent/related in background if not already loaded
       if (!cachedList || cachedList.length === 0) {
         fetchStories({ limit: 60 })
           .then((list) => {
@@ -191,7 +257,6 @@ export default function StoryObject({
           .catch(() => {});
       }
 
-      // Fetch live likes status from PostgreSQL in background without blocking
       fetchStoryLikes(storyId)
         .then((likesRes) => {
           if (isMounted && likesRes) {
@@ -213,6 +278,71 @@ export default function StoryObject({
     };
   }, [storyId]);
 
+  // Reset adaptive fitter whenever story content, story list, or viewport width changes
+  useEffect(() => {
+    if (loading || !story) return undefined;
+
+    const triggerRefit = () => {
+      lastArticleHeightRef.current = articleRef.current?.offsetHeight || 0;
+      setFitState({
+        bottomLocation: 'sidebar',
+        suggestionLimit: 3,
+        outline: false,
+        trending: 0,
+        quote: false,
+        tldr: false,
+        done: false,
+      });
+    };
+
+    triggerRefit();
+
+    let observer;
+    if (typeof ResizeObserver !== 'undefined' && articleRef.current) {
+      observer = new ResizeObserver(() => {
+        const currentH = articleRef.current?.offsetHeight || 0;
+        if (Math.abs(currentH - lastArticleHeightRef.current) > 24) {
+          triggerRefit();
+        }
+      });
+      observer.observe(articleRef.current);
+    }
+
+    window.addEventListener('resize', triggerRefit);
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener('resize', triggerRefit);
+    };
+  }, [storyId, loading, story?.content, allStories.length]);
+
+  useEffect(() => {
+    if (loading || !story) return undefined;
+
+    const handleScroll = () => {
+      const articleEl = articleRef.current;
+      if (!articleEl) return;
+      const rect = articleEl.getBoundingClientRect();
+      const totalScrollable = Math.max(1, rect.height - window.innerHeight * 0.55);
+      const passed = Math.max(0, 96 - rect.top);
+      const pct = Math.min(100, Math.max(0, Math.round((passed / totalScrollable) * 100)));
+      setReadProgress(pct);
+
+      const headings = articleEl.querySelectorAll('[data-story-section-idx]');
+      let currentActive = 0;
+      headings.forEach((node) => {
+        const idx = Number(node.getAttribute('data-story-section-idx'));
+        if (node.getBoundingClientRect().top <= 150) {
+          currentActive = idx;
+        }
+      });
+      setActiveSectionIdx(currentActive);
+    };
+
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, [storyId, loading, story?.content]);
+
   const handleToggleLike = async () => {
     if (isLiking || !story) return;
     setIsLiking(true);
@@ -223,7 +353,6 @@ export default function StoryObject({
         setHasLiked(res.liked);
       }
     } catch {
-      // Optimistic fallback
       setHasLiked(!hasLiked);
       setLikesCount(hasLiked ? Math.max(0, likesCount - 1) : likesCount + 1);
     } finally {
@@ -246,11 +375,144 @@ export default function StoryObject({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleCopyQuote = (quoteText, author) => {
-    navigator.clipboard.writeText(`"${quoteText}" — ${author}`);
-    setQuoteCopied(true);
-    setTimeout(() => setQuoteCopied(false), 2000);
-  };
+  const trendingPool = (!loading && story)
+    ? allStories
+        .filter(
+          (s) =>
+            s.id !== story.id &&
+            s.subcategory !== story.subcategory &&
+            !(s.category === story.category && s.subcategory !== story.subcategory)
+        )
+        .slice(0, 10)
+    : [];
+
+  const preParsedSections = (!loading && story)
+    ? (() => {
+        const parsed = parseStructuredArticleContent(
+          story.content,
+          story.headline,
+          story.category,
+          story.subcategory,
+          story.publishedAt,
+          story.sourceName,
+          sidebarVideos.length > 0 ? sidebarVideos : story.videoRail,
+          story.entities,
+          story.executiveSummary || story.brief
+        );
+        return {
+          sectionsCount:
+            parsed.rawSections && parsed.rawSections.length > 0
+              ? parsed.rawSections.length
+              : (parsed.sections || []).length,
+          hasQuote: Boolean(parsed.pullQuote?.quote && parsed.pullQuote.quote.length >= 25),
+          hasTldr: Array.isArray(parsed.tldr) && parsed.tldr.length > 0,
+        };
+      })()
+    : { sectionsCount: 0, hasQuote: false, hasTldr: false };
+
+  // Synchronously balance left & right column heights before paint (short AND long articles)
+  useLayoutEffect(() => {
+    if (loading || !story || fitState.done) return;
+
+    if (window.innerWidth <= 1120) {
+      setFitState({
+        bottomLocation: 'sidebar',
+        suggestionLimit: 3,
+        outline: false,
+        trending: 0,
+        quote: false,
+        tldr: false,
+        done: true,
+      });
+      return;
+    }
+
+    const leftEl = leftStackRef.current || articleRef.current;
+    const stackEl = sidebarStackRef.current;
+    if (!leftEl || !stackEl) return;
+
+    const leftH = leftEl.offsetHeight;
+    const stackH = stackEl.offsetHeight;
+    const gap = leftH - stackH;
+
+    // 1. Short-article balancing: if right sidebar is taller than left column before adding fillers
+    if (gap < -90 && !fitState.outline && fitState.trending === 0 && !fitState.quote && !fitState.tldr) {
+      if (fitState.bottomLocation === 'sidebar') {
+        setFitState((prev) => ({ ...prev, bottomLocation: 'left' }));
+        return;
+      }
+      if (fitState.suggestionLimit > 1) {
+        setFitState((prev) => ({ ...prev, suggestionLimit: prev.suggestionLimit - 1 }));
+        return;
+      }
+      setFitState((prev) => ({ ...prev, done: true }));
+      return;
+    }
+
+    // 2. Back off 1 upward step if an adaptive filler card pushed the right side taller
+    if (gap < -16) {
+      if (fitState.tldr) {
+        setFitState((prev) => ({ ...prev, tldr: false, done: true }));
+      } else if (fitState.quote) {
+        setFitState((prev) => ({ ...prev, quote: false, done: true }));
+      } else if (fitState.trending > 0) {
+        setFitState((prev) => ({
+          ...prev,
+          trending: prev.trending <= 2 ? 0 : prev.trending - 1,
+          done: true,
+        }));
+      } else if (fitState.outline) {
+        setFitState((prev) => ({ ...prev, outline: false, done: true }));
+      } else {
+        setFitState((prev) => ({ ...prev, done: true }));
+      }
+      return;
+    }
+
+    // 3. Within 90px of bottom alignment — stop cleanly
+    if (gap < 90) {
+      setFitState((prev) => ({ ...prev, done: true }));
+      return;
+    }
+
+    // 4. Fill remaining space on longer articles
+    if (fitState.bottomLocation === 'sidebar' && !fitState.outline && preParsedSections.sectionsCount >= 2 && gap >= 165) {
+      setFitState((prev) => ({ ...prev, outline: true }));
+      return;
+    }
+
+    if (fitState.trending < trendingPool.length) {
+      if (fitState.trending === 0 && gap >= 185 && trendingPool.length >= 2) {
+        setFitState((prev) => ({ ...prev, trending: 2 }));
+        return;
+      }
+      if (fitState.trending > 0 && gap >= 72) {
+        setFitState((prev) => ({ ...prev, trending: prev.trending + 1 }));
+        return;
+      }
+    }
+
+    if (fitState.bottomLocation === 'sidebar' && !fitState.quote && preParsedSections.hasQuote && gap >= 135) {
+      setFitState((prev) => ({ ...prev, quote: true }));
+      return;
+    }
+
+    // 5. Extra-lengthy articles only: add At a Glance (3-point TL;DR) when gap still remains
+    if (fitState.bottomLocation === 'sidebar' && !fitState.tldr && preParsedSections.hasTldr && gap >= 165) {
+      setFitState((prev) => ({ ...prev, tldr: true }));
+      return;
+    }
+
+    setFitState((prev) => ({ ...prev, done: true }));
+  }, [
+    loading,
+    story,
+    fitState,
+    trendingPool.length,
+    preParsedSections.sectionsCount,
+    preParsedSections.hasQuote,
+    preParsedSections.hasTldr,
+  ]);
 
   if (loading) {
     return (
@@ -283,9 +545,7 @@ export default function StoryObject({
   const accentColor = catMeta.color || '#00E5FF';
   const isSaved = savedStories.some((s) => s.id === story.id);
   const isWatchLater = watchLaterStories.some((s) => String(s.id) === String(story.id));
-  const editorialType = story.editorialType || 'REPORT';
 
-  // Parse high-engagement structured journalism for this story
   const structured = parseStructuredArticleContent(
     story.content,
     story.headline,
@@ -293,7 +553,7 @@ export default function StoryObject({
     story.subcategory,
     story.publishedAt,
     story.sourceName,
-    story.videoRail,
+    sidebarVideos.length > 0 ? sidebarVideos : story.videoRail,
     story.entities,
     story.executiveSummary || story.brief
   );
@@ -312,7 +572,9 @@ export default function StoryObject({
       story?.headline,
       structured?.leadParagraph,
       structured?.tldr?.map((t) => `${t.title}: ${t.text}`).join('. '),
-    ].filter(Boolean).join('. ');
+    ]
+      .filter(Boolean)
+      .join('. ');
 
     const utterance = new SpeechSynthesisUtterance(textToRead);
     utterance.rate = 1.0;
@@ -331,16 +593,22 @@ export default function StoryObject({
       ? allStories[currentIndex + 1]
       : null;
 
-  // Subcategory and Related Stories for Right Sidebar
+  // Subcategory and Related Stories for Sidebar (adaptively sized to article length)
   const subcategoryStories = allStories
     .filter((s) => s.id !== story.id && s.subcategory === story.subcategory)
-    .slice(0, 3);
+    .slice(0, fitState.suggestionLimit);
 
   const relatedCategoryStories = allStories
     .filter((s) => s.id !== story.id && s.category === story.category && s.subcategory !== story.subcategory)
-    .slice(0, 3);
+    .slice(0, fitState.suggestionLimit);
 
-  const hasSidebar = subcategoryStories.length > 0 || relatedCategoryStories.length > 0;
+  const bylineDate = story.publishedAt
+    ? new Date(story.publishedAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : 'Recent';
 
   const originalPubDate = story.publishedAt
     ? new Date(story.publishedAt).toLocaleString(undefined, {
@@ -362,29 +630,25 @@ export default function StoryObject({
       })
     : null;
 
-  // Key fact indicators for the 4-card grid
-  const keyIndicators = structured.keyIndicators && structured.keyIndicators.length > 0
-    ? structured.keyIndicators
-    : [
-        { label: 'Domain', value: story.subcategory || story.category },
-        { label: 'Primary Reporter', value: story.sourceName },
-        { label: 'Verification Status', value: 'ESTD Authenticated' },
-        { label: 'Distribution Scope', value: 'Global Intelligence' },
-      ];
+  const videoPerspectives = (
+    sidebarVideos && sidebarVideos.length > 0 ? sidebarVideos : story.videoRail || []
+  ).slice(0, 5);
 
-  const reportParagraphs = structured.paragraphs && structured.paragraphs.length > 0
-    ? structured.paragraphs
-    : [story.brief];
-
-  const leadParagraph = reportParagraphs[0];
-  const remainingParagraphs = reportParagraphs.slice(1);
+  const reportParagraphs =
+    structured.paragraphs && structured.paragraphs.length > 0
+      ? structured.paragraphs
+      : [story.brief];
 
   const renderInlineText = (text = '') => {
     const str = String(text || '');
     const parts = str.split(/(\*\*[^*]+\*\*)/g);
     return parts.map((part, idx) => {
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return <strong key={idx} className="narrative-inline-strong">{part.slice(2, -2)}</strong>;
+        return (
+          <strong key={idx} className="narrative-inline-strong">
+            {part.slice(2, -2)}
+          </strong>
+        );
       }
       return <React.Fragment key={idx}>{part}</React.Fragment>;
     });
@@ -392,7 +656,6 @@ export default function StoryObject({
 
   const renderListItemBody = (rawText = '') => {
     const str = String(rawText || '').trim();
-    // If no explicit **bold** was used and item starts with "Label: description", bold the label cleanly
     if (!str.includes('**')) {
       const colonIdx = str.indexOf(':');
       if (colonIdx > 1 && colonIdx <= 48 && !/^https?$/i.test(str.slice(0, colonIdx))) {
@@ -409,144 +672,278 @@ export default function StoryObject({
     return renderInlineText(str);
   };
 
-  return (
-    <div className="story-object-view" style={{ maxWidth: 1380, margin: '0 auto', paddingBottom: 100 }}>
-      {/* 1. TOP HERO SECTION: TWO EQUAL-LENGTH COLUMNS (Image on left, Actions & Provenance on right) */}
-      <div className="story-hero-two-column">
-        {/* LEFT COLUMN: Breadcrumb, Headline, Byline, Hero Image */}
-        <div className="story-hero-left-column">
-          {/* Breadcrumb Tags & Verification Strip */}
-          <div className="story-breadcrumb-strip">
-            <span
-              className="category-badge"
-              style={{
-                borderColor: `${accentColor}55`,
-                background: `${accentColor}18`,
-                color: accentColor,
-              }}
-              onClick={() => navigate(`/category/${catMeta.slug || slugify(story.category)}`)}
-            >
-              <span className="category-badge-dot" style={{ background: accentColor }} />
-              {story.category}
-            </span>
+  const renderBlocks = (blocks = []) =>
+    blocks.map((block, bIdx) =>
+      block.type === 'list' ? (
+        block.ordered ? (
+          <ol key={bIdx} className="narrative-list narrative-list-ordered">
+            {block.items.map((item, iIdx) => (
+              <li key={iIdx} className="narrative-list-item">
+                <span
+                  className="narrative-list-marker"
+                  style={{
+                    color: accentColor,
+                    borderColor: `${accentColor}44`,
+                    background: `${accentColor}14`,
+                  }}
+                >
+                  {item.num || iIdx + 1}
+                </span>
+                <span className="narrative-list-item-text">
+                  {renderListItemBody(item.text)}
+                </span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <ul key={bIdx} className="narrative-list narrative-list-bulleted">
+            {block.items.map((item, iIdx) => (
+              <li key={iIdx} className="narrative-list-item">
+                <span className="narrative-list-dot" style={{ background: accentColor }} />
+                <span className="narrative-list-item-text">
+                  {renderListItemBody(item.text)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : (
+        <p key={bIdx} className="narrative-paragraph">
+          {renderInlineText(block.text)}
+        </p>
+      )
+    );
 
-            {story.subcategory && (
-              <span
-                className="story-subcategory-label"
-                onClick={() =>
-                  navigate(
-                    `/category/${catMeta.slug || slugify(story.category)}/${slugify(story.subcategory)}`
-                  )
-                }
-              >
-                {story.subcategory}
-              </span>
-            )}
+  const articleSections =
+    structured.rawSections && structured.rawSections.length > 0
+      ? structured.rawSections
+      : structured.sections || [];
+  const introBlocks = structured.introBlocks || [];
 
-            <span className="editorial-kicker" style={{ borderColor: 'rgba(255,255,255,0.12)' }}>
-              ESTD {editorialType}
-            </span>
+  const showOutlineCard = fitState.outline && articleSections.length >= 2;
+  const trendingStories = fitState.trending > 0 ? trendingPool.slice(0, fitState.trending) : [];
+  const showSpotlightQuote =
+    fitState.quote && Boolean(structured.pullQuote?.quote && structured.pullQuote.quote.length >= 25);
+  const showTldrCard = fitState.tldr && Array.isArray(structured.tldr) && structured.tldr.length > 0;
 
-            <span
-              className="story-videos-badge"
-              style={{
-                borderColor: `${accentColor}55`,
-                color: accentColor,
-                background: `${accentColor}14`,
-              }}
-              onClick={() => {
-                setModalVideoIndex(0);
-                setIsModalOpen(true);
-              }}
-            >
-              <Video size={13} />
-              <span>{story.videoRail?.length || 5} Perspectives</span>
-            </span>
+  const stickyAnchorId = showTldrCard
+    ? 'tldr'
+    : showSpotlightQuote
+      ? 'quote'
+      : trendingStories.length > 0
+        ? 'trending'
+        : showOutlineCard
+          ? 'outline'
+          : fitState.bottomLocation === 'sidebar'
+            ? 'bottom-line'
+            : 'none';
 
-            {/* Reading Time Pill and Adjacent Prev/Next Controls */}
-            <div className="story-nav-right-cluster" style={{ marginLeft: 'auto' }}>
-              <button
-                type="button"
-                className="reading-time-pill flash-breadcrumb-pill"
-                onClick={() => setIsFlashModalOpen(true)}
-                style={{
-                  cursor: 'pointer',
-                  borderColor: `${accentColor}55`,
-                  background: `${accentColor}16`,
-                  color: accentColor,
-                  border: '1px solid',
-                }}
-                title="Tap for 60-second Smart Brevity Flash Bite"
-              >
-                <Zap size={13} style={{ color: accentColor }} />
-                <span>⚡ 60s Flash Bite</span>
-              </button>
+  const entitiesCardNode = structured.entities && structured.entities.length > 0 && (
+    <div
+      className="sidebar-section-card suggestions-highlight-card sidebar-entities-card"
+      style={{ '--card-accent': accentColor }}
+    >
+      <h4 className="sidebar-section-title">
+        <Hash size={14} style={{ color: accentColor }} />
+        <span>Related Topics &amp; Entities</span>
+      </h4>
+      <div className="entities-tag-list">
+        {structured.entities.map((tag, tIdx) => (
+          <button
+            key={tIdx}
+            type="button"
+            className="entity-tag-pill"
+            onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}`)}
+            style={{ '--accent': accentColor }}
+          >
+            #{tag}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
-              <div className="reading-time-pill">
-                <Clock size={13} style={{ color: accentColor }} />
-                <span>{structured.readTime || '⚡ 2 min read'}</span>
-              </div>
-
-              {(prevStory || nextStory) && (
-                <div className="story-adjacent-nav">
-                  {prevStory && (
-                    <button
-                      className="action-icon-btn adjacent-btn"
-                      onClick={() => navigate(`/story/${prevStory.id}`, { state: { story: prevStory } })}
-                      title={`Previous: ${prevStory.headline}`}
-                    >
-                      <ChevronLeft size={14} />
-                      <span className="adjacent-label">Prev</span>
-                    </button>
-                  )}
-                  {nextStory && (
-                    <button
-                      className="action-icon-btn adjacent-btn"
-                      onClick={() => navigate(`/story/${nextStory.id}`, { state: { story: nextStory } })}
-                      title={`Next: ${nextStory.headline}`}
-                    >
-                      <span className="adjacent-label">Next</span>
-                      <ChevronRight size={14} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+  const bottomLineCardNode = structured.takeaways && structured.takeaways.length > 0 && (
+    <div className={fitState.bottomLocation === 'sidebar' && stickyAnchorId === 'bottom-line' ? 'story-sidebar-bottom-sticky' : ''}>
+      <div className="sidebar-section-card sidebar-bottom-line-card">
+        <div className="bottom-line-actionable-header">
+          <div className="bottom-line-icon-badge">
+            <CheckCircle2 size={16} style={{ color: '#10b981' }} />
           </div>
+          <div>
+            <h4 className="bottom-line-card-title">The Bottom Line</h4>
+            <span className="bottom-line-card-sub">Verified Takeaways &amp; Strategic Summary</span>
+          </div>
+        </div>
+        <div className="bottom-line-actionable-list">
+          {structured.takeaways.map((takeaway, tIdx) => (
+            <div key={tIdx} className="bottom-line-actionable-item">
+              <span className="actionable-bullet" style={{ background: accentColor }} />
+              <span className="actionable-text">{takeaway}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 
-          {/* COMPLETE SPOKEN-STYLE HEADLINE (No truncation) */}
-          <h1 className="story-object-headline">
-            {story.originalTitle || story.headline}
-          </h1>
-          {story.entities?.subtitle && (
-            <p className="story-object-subtitle">{story.entities.subtitle}</p>
+  return (
+    <div className="story-object-view" style={{ maxWidth: 1480, margin: '0 auto', paddingBottom: 12 }}>
+      {/* BAND 1: FULL-WIDTH HEADER (Category -> Full-Width Title -> Subtitle -> Byline) */}
+      <div className="story-full-header-band">
+        <div className="story-breadcrumb-strip story-top-breadcrumb-strip">
+          <span
+            className="category-badge"
+            style={{
+              borderColor: `${accentColor}55`,
+              background: `${accentColor}18`,
+              color: accentColor,
+            }}
+            onClick={() => navigate(`/category/${catMeta.slug || slugify(story.category)}`)}
+          >
+            <span className="category-badge-dot" style={{ background: accentColor }} />
+            {story.category}
+          </span>
+
+          {story.subcategory && (
+            <span
+              className="story-subcategory-label"
+              onClick={() =>
+                navigate(
+                  `/category/${catMeta.slug || slugify(story.category)}/${slugify(story.subcategory)}`
+                )
+              }
+            >
+              {story.subcategory}
+            </span>
           )}
 
-          {/* 16:9 CINEMATIC HERO MEDIA FRAME (Length perfectly fills column to match right cards) */}
-          <div className="story-hero-media-wrapper">
-            <div
-              className="story-hero-ambient-glow"
-              style={{ background: `radial-gradient(circle at center, ${accentColor}25 0%, transparent 70%)` }}
-            />
-            <div className="story-object-media-frame">
-              <ImageWithFallback
-                src={story.imageUrl}
-                alt={story.headline}
-                category={story.category}
-                subcategory={story.subcategory}
-                aspectRatio="16/9"
-                priority={true}
-              />
+          {(prevStory || nextStory) && (
+            <div className="story-nav-right-cluster" style={{ marginLeft: 'auto' }}>
+              <div className="story-adjacent-nav">
+                {prevStory && (
+                  <button
+                    className="action-icon-btn adjacent-btn"
+                    onClick={() => navigate(`/story/${prevStory.id}`, { state: { story: prevStory } })}
+                    title={`Previous: ${prevStory.headline}`}
+                  >
+                    <ChevronLeft size={14} />
+                    <span className="adjacent-label">Prev</span>
+                  </button>
+                )}
+                {nextStory && (
+                  <button
+                    className="action-icon-btn adjacent-btn"
+                    onClick={() => navigate(`/story/${nextStory.id}`, { state: { story: nextStory } })}
+                    title={`Next: ${nextStory.headline}`}
+                  >
+                    <span className="adjacent-label">Next</span>
+                    <ChevronRight size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
-              {/* Floating Round 60-Second Flash Bite Launcher (Top-Left) */}
-              <div
-                className="floating-flash-bite-launcher"
-                onClick={() => setIsFlashModalOpen(true)}
-                role="button"
-                tabIndex={0}
-                style={{ '--ring-accent': accentColor }}
-                title="Tap for 60-second Smart Brevity Flash Bite"
-              >
+        {/* 1. FULL-WIDTH TITLE */}
+        <h1 className="story-object-headline">
+          {story.originalTitle || story.headline}
+        </h1>
+
+        {/* 2. SUBTITLE */}
+        {story.entities?.subtitle && (
+          <p className="story-object-subtitle">{story.entities.subtitle}</p>
+        )}
+
+        {/* Clean Byline Row */}
+        <div className="story-clean-byline-row">
+          <div className="story-byline-source-group">
+            <span
+              className="story-byline-avatar"
+              style={{ background: `linear-gradient(135deg, ${accentColor}, #6366f1)` }}
+            >
+              {(story.sourceName || 'E').charAt(0).toUpperCase()}
+            </span>
+            <span className="story-byline-source-name">{story.sourceName}</span>
+            <CheckCircle2 size={14} className="story-byline-verified-icon" />
+          </div>
+
+          <span className="story-byline-sep">|</span>
+
+          <div className="story-byline-meta-item">
+            <Calendar size={14} />
+            <span>{bylineDate}</span>
+          </div>
+
+          <span className="story-byline-sep">|</span>
+
+          <div className="story-byline-meta-item">
+            <BookOpen size={14} />
+            <span>{(structured.readTime || '3 min read').replace(/^⚡\s*/, '')}</span>
+          </div>
+
+          <div className="story-byline-tools">
+            <button
+              type="button"
+              className={`audio-briefing-toggle-btn compact-byline-listen ${isSpeaking ? 'speaking' : ''}`}
+              onClick={toggleSpeech}
+              title={isSpeaking ? 'Stop Audio Briefing' : 'Listen to Audio Briefing'}
+              style={{
+                borderColor: isSpeaking ? accentColor : 'rgba(255, 255, 255, 0.1)',
+                background: isSpeaking ? `${accentColor}25` : 'rgba(255,255,255,0.04)',
+                color: isSpeaking ? accentColor : '#e2e8f0',
+              }}
+            >
+              {isSpeaking ? (
+                <>
+                  <VolumeX size={13} />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 size={13} />
+                  <span>Listen</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* BAND 2: 3/4 HERO IMAGE + 1/4 5 VIDEO PERSPECTIVES (Matched Height, zero layout shift) */}
+      <div className={`story-media-videos-grid ${videoPerspectives.length === 0 && !isLoadingVideos ? 'no-videos' : ''}`}>
+        <div className="story-article-hero-media">
+          <div className="story-object-media-frame">
+            <ImageWithFallback
+              src={story.imageUrl}
+              alt={story.headline}
+              category={story.category}
+              subcategory={story.subcategory}
+              aspectRatio="auto"
+              size="hero"
+              priority={true}
+            />
+
+            {/* Subtle Edge-Protection Vignette for Overlay Legibility */}
+            <div className="hero-image-scrim" aria-hidden="true" />
+
+            {/* Floating 60-Second Flash Bite Capsule (Top-Left of Hero Image) */}
+            <div
+              className="hero-flash-bite-overlay"
+              onClick={() => setIsFlashModalOpen(true)}
+              role="button"
+              tabIndex={0}
+              style={{ '--ring-accent': accentColor }}
+              title="Tap for 60-second Smart Brevity brief"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setIsFlashModalOpen(true);
+                }
+              }}
+            >
+              <div className="flash-capsule-content">
                 <div className="flash-ring-wrapper">
                   <div className="flash-ring-glow" />
                   <div className="flash-ring-inner">
@@ -557,198 +954,293 @@ export default function StoryObject({
                       subcategory={story.subcategory}
                       className="flash-ring-avatar"
                       size="thumb"
-                      priority={true}
                     />
                   </div>
                   <span className="flash-ring-pulse-badge">
-                    <Zap size={10} />
+                    <Zap size={7.5} />
                   </span>
                 </div>
-                <div className="flash-launcher-text">
-                  <div className="flash-launcher-header-row">
-                    <span className="flash-launcher-badge" style={{ color: accentColor }}>
-                      60s FLASH BITE
-                    </span>
-                  </div>
-                  <span className="flash-launcher-title">
-                    3-Bullet Smart Brevity
-                  </span>
-                </div>
-              </div>
 
-              {/* Floating Perspective Rail Video Launcher Badge */}
-              <div
-                className="floating-video-launcher-badge"
-                style={{
-                  background: 'rgba(10, 12, 18, 0.88)',
-                  borderColor: `${accentColor}77`,
-                  boxShadow: `0 8px 24px rgba(0,0,0,0.6), 0 0 16px ${accentColor}33`,
-                }}
-                onClick={() => {
-                  setModalVideoIndex(0);
-                  setIsModalOpen(true);
-                }}
-              >
-                <div className="launcher-play-pulse" style={{ background: accentColor }}>
-                  <Video size={14} color="#000000" />
-                </div>
-                <div className="launcher-text-block">
-                  <span className="launcher-title" style={{ color: '#ffffff' }}>
-                    Watch 5 Perspectives
+                <div className="flash-capsule-meta">
+                  <span className="flash-capsule-kicker" style={{ color: accentColor }}>
+                    <span
+                      className="flash-live-dot"
+                      style={{ background: accentColor, boxShadow: `0 0 8px ${accentColor}` }}
+                    />
+                    <span>60s FLASH BITE</span>
                   </span>
-                  <span className="launcher-subtitle" style={{ color: accentColor }}>
-                    Official • Broadcast • Fan
-                  </span>
+                  <span className="flash-capsule-sub">3-Bullet Quick Summary</span>
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
 
-        {/* RIGHT COLUMN: Story Actions & Source Provenance & Legal */}
-        <aside className="story-hero-right-column">
-          {/* Round 60-Second Flash Bite Pod Card */}
-          <div
-            className="sidebar-section-card flash-bite-sidebar-card"
-            onClick={() => setIsFlashModalOpen(true)}
-            role="button"
-            tabIndex={0}
-            style={{ '--ring-accent': accentColor }}
-            title="Tap for 60-second Smart Brevity brief"
-          >
-            <div className="flash-sidebar-card-content">
-              <div className="flash-ring-wrapper">
-                <div className="flash-ring-glow" />
-                <div className="flash-ring-inner">
-                  <ImageWithFallback
-                    src={story.imageUrl}
-                    alt={story.headline}
-                    category={story.category}
-                    subcategory={story.subcategory}
-                    className="flash-ring-avatar"
-                    size="thumb"
-                  />
-                </div>
-                <span className="flash-ring-pulse-badge">
-                  <Zap size={10} />
-                </span>
-              </div>
-
-              <div className="flash-sidebar-card-text">
-                <div className="flash-sidebar-badge-row">
-                  <span
-                    className="flash-sidebar-pill"
-                    style={{
-                      color: accentColor,
-                      borderColor: `${accentColor}55`,
-                      background: `${accentColor}18`,
-                    }}
-                  >
-                    ⚡ 60s FLASH BITE
-                  </span>
-                  <span className="flash-sidebar-count">Smart Brevity</span>
-                </div>
-                <h4 className="flash-sidebar-headline">
-                  {formatCleanHeadline(story)}
-                </h4>
-                <span className="flash-sidebar-cta" style={{ color: accentColor }}>
-                  Tap to read 3-bullet summary →
+                <span
+                  className="flash-overlay-cta-chip"
+                  style={{
+                    color: '#FFFFFF',
+                    borderColor: `${accentColor}88`,
+                    background: `linear-gradient(135deg, ${accentColor}38, ${accentColor}1f)`,
+                    boxShadow: `0 0 14px ${accentColor}26`,
+                  }}
+                >
+                  <span>Read in 60s</span>
+                  <ArrowRight size={10.5} className="flash-overlay-cta-arrow" />
                 </span>
               </div>
             </div>
-          </div>
 
-          {/* Story Actions Card (Compact Vertical List) */}
-          <div className="sidebar-section-card sidebar-actions-card">
-            <h4 className="sidebar-section-title">
-              <Sparkles size={13} style={{ color: accentColor }} />
-              <span>Story Actions</span>
-            </h4>
-
-            <div className="story-actions-vertical-list">
-              {/* 1. Save Story */}
+            {/* Floating High-Contrast Action Dock (Bottom-Right of Hero Image) */}
+            <div className="hero-image-actions-dock" role="toolbar" aria-label="Story Actions">
               <button
-                className="compact-action-btn vertical-action-btn"
-                style={{
-                  background: isSaved ? 'rgba(255, 176, 32, 0.15)' : 'rgba(255,255,255,0.04)',
-                  borderColor: isSaved ? '#FFB020' : 'rgba(255,255,255,0.08)',
-                  color: isSaved ? '#FFB020' : '#ffffff',
-                }}
+                type="button"
+                className={`hero-dock-btn dock-btn-save ${isSaved ? 'active-amber' : ''}`}
                 onClick={() => onToggleSave && onToggleSave(story)}
                 title={isSaved ? 'Story is saved' : 'Save Story'}
               >
-                <Bookmark size={13} fill={isSaved ? '#FFB020' : 'none'} />
-                <span>{isSaved ? 'Saved Story ✓' : 'Save Story'}</span>
+                <Bookmark
+                  size={13.5}
+                  className="dock-btn-icon"
+                  fill={isSaved ? '#FFB020' : 'none'}
+                />
+                <span>{isSaved ? 'Saved' : 'Save Story'}</span>
               </button>
 
-              {/* 2. Watch Later */}
+              <span className="hero-dock-divider" aria-hidden="true" />
+
               <button
-                className="compact-action-btn vertical-action-btn"
-                style={{
-                  background: isWatchLater ? 'rgba(255, 176, 32, 0.15)' : 'rgba(255,255,255,0.04)',
-                  borderColor: isWatchLater ? '#FFB020' : 'rgba(255,255,255,0.08)',
-                  color: isWatchLater ? '#FFB020' : '#ffffff',
-                }}
+                type="button"
+                className={`hero-dock-btn dock-btn-queue ${isWatchLater ? 'active-amber' : ''}`}
                 onClick={() => onToggleWatchLater && onToggleWatchLater(story)}
                 title={isWatchLater ? 'In Watch Later' : 'Watch Later'}
               >
                 <Clock
-                  size={13}
-                  className="watch-later-clock"
+                  size={13.5}
+                  className="watch-later-clock dock-btn-icon"
                   fill="none"
-                  color={isWatchLater ? '#FFB020' : 'currentColor'}
                   strokeWidth={isWatchLater ? 2.3 : 2}
                 />
-                <span>{isWatchLater ? 'In Watch Later ✓' : 'Watch Later'}</span>
+                <span>{isWatchLater ? 'In Queue' : 'Watch Later'}</span>
               </button>
 
-              {/* 3. Share Story */}
+              <span className="hero-dock-divider" aria-hidden="true" />
+
               <button
-                className="compact-action-btn vertical-action-btn"
+                type="button"
+                className={`hero-dock-btn dock-btn-share ${copied ? 'active-emerald' : ''}`}
                 onClick={handleShare}
                 title="Share Story"
               >
-                {copied ? <Check size={13} style={{ color: '#10b981' }} /> : <Share2 size={13} />}
-                <span>{copied ? 'Copied Link!' : 'Share Story'}</span>
+                {copied ? (
+                  <Check size={13.5} className="dock-btn-icon" />
+                ) : (
+                  <Share2 size={13.5} className="dock-btn-icon" />
+                )}
+                <span>{copied ? 'Copied!' : 'Share Story'}</span>
               </button>
 
-              {/* 3. 5 Perspectives */}
-              <button
-                className="compact-action-btn vertical-action-btn"
-                style={{
-                  background: `${accentColor}14`,
-                  borderColor: `${accentColor}44`,
-                  color: accentColor,
-                }}
-                onClick={() => {
-                  setModalVideoIndex(0);
-                  setIsModalOpen(true);
-                }}
-                title="Watch 5 Video Perspectives"
-              >
-                <Video size={13} />
-                <span>5 Perspectives</span>
-              </button>
-
-              {/* 4. Google Doc in Drive (if present) */}
               {story.googleDoc?.document_url && (
-                <a
-                  href={story.googleDoc.document_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="compact-action-btn vertical-action-btn compact-doc-btn"
-                  title="Open Google Doc in Google Drive"
-                >
-                  <FileText size={13} />
-                  <span>Open Google Doc</span>
-                  <ExternalLink size={10.5} />
-                </a>
+                <>
+                  <span className="hero-dock-divider" aria-hidden="true" />
+                  <a
+                    href={story.googleDoc.document_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hero-dock-btn hero-dock-doc-btn"
+                    title="Open Google Doc in Google Drive"
+                  >
+                    <FileText size={13.5} className="dock-btn-icon" />
+                    <span>Doc</span>
+                    <ExternalLink size={10} />
+                  </a>
+                </>
               )}
             </div>
           </div>
+        </div>
 
-          {/* Verified Publisher & Legal Source List */}
-          <div className="sidebar-section-card provenance-card">
+        {(videoPerspectives.length > 0 || isLoadingVideos) && (
+          <div className="sidebar-video-perspectives-card">
+            <div className="sidebar-video-header">
+              <div className="sidebar-video-header-icon">
+                <Play size={11} fill="#070912" color="#070912" />
+              </div>
+              <div className="sidebar-video-header-text">
+                <h3 className="sidebar-video-title">
+                  {videoPerspectives.length > 0
+                    ? `${videoPerspectives.length} Video Perspectives`
+                    : 'Loading 5 Video Perspectives'}
+                </h3>
+              </div>
+            </div>
+
+            <div className="sidebar-video-list">
+              {videoPerspectives.length === 0 && isLoadingVideos
+                ? [0, 1, 2, 3, 4].map((slot) => (
+                    <div key={slot} className="sidebar-video-item sidebar-video-skeleton-item" aria-hidden="true">
+                      <div className="sidebar-video-thumb sidebar-video-skeleton-box" />
+                      <div className="sidebar-video-info">
+                        <div className="sidebar-video-skeleton-line" style={{ width: '92%' }} />
+                        <div className="sidebar-video-skeleton-line" style={{ width: '58%' }} />
+                        <div className="sidebar-video-skeleton-pill" />
+                      </div>
+                    </div>
+                  ))
+                : videoPerspectives.map((vid, idx) => {
+                const rawType = (vid.type || vid.role || 'official').toLowerCase();
+                const roleStyle = PERSPECTIVE_ROLE_STYLES[rawType] || {
+                  label: vid.type || vid.role || 'Perspective',
+                  color: accentColor,
+                  bg: `${accentColor}1a`,
+                  border: `${accentColor}4d`,
+                  thumbBorder: `${accentColor}77`,
+                };
+
+                return (
+                  <div
+                    key={vid.id || idx}
+                    className="sidebar-video-item"
+                    style={{ '--role-color': roleStyle.color }}
+                    title={vid.title}
+                    onClick={() => {
+                      setModalVideoIndex(idx);
+                      setIsModalOpen(true);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setModalVideoIndex(idx);
+                        setIsModalOpen(true);
+                      }
+                    }}
+                  >
+                    <div
+                      className="sidebar-video-thumb"
+                      style={{ borderColor: roleStyle.thumbBorder }}
+                    >
+                      <img
+                        src={vid.thumbnail || story.imageUrl || story.fallbackImageUrl}
+                        alt={vid.title}
+                        loading="lazy"
+                        onError={(e) => {
+                          const fallback = story.imageUrl || story.fallbackImageUrl;
+                          if (fallback && e.currentTarget.src !== fallback) {
+                            e.currentTarget.src = fallback;
+                          }
+                        }}
+                      />
+                      <span className="sidebar-video-duration">
+                        {vid.duration || '2:30'}
+                      </span>
+                    </div>
+
+                    <div className="sidebar-video-info">
+                      <h4 className="sidebar-video-item-title">{vid.title}</h4>
+                      <span
+                        className="sidebar-video-role-pill"
+                        style={{
+                          color: roleStyle.color,
+                          background: roleStyle.bg,
+                          borderColor: roleStyle.border,
+                        }}
+                      >
+                        {roleStyle.label}
+                      </span>
+                    </div>
+
+                    <span className="sidebar-video-play-circle" aria-hidden="true">
+                      <Play size={9.5} fill="currentColor" />
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* BAND 3: 3/4 DIRECT ARTICLE BODY + 1/4 SIDEBAR (Provenance -> Related) */}
+      <div className="story-article-two-column">
+        <div className="story-article-main-col">
+          <div className="story-left-inner-stack" ref={leftStackRef}>
+            {/* ARTICLE STARTS DIRECTLY */}
+            <article ref={articleRef} className="story-article-narrative-flow story-direct-article-flow text-size-sm">
+            {isHydratingFull && (
+              <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 4 }}>
+                Loading complete article details...
+              </div>
+            )}
+            {hydrationError && (
+              <div style={{ fontSize: 13, color: '#fbbf24', marginBottom: 4 }}>
+                {hydrationError}{' '}
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  style={{
+                    color: accentColor,
+                    textDecoration: 'underline',
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {articleSections.length > 0 ? (
+              <>
+                {introBlocks.length > 0 && (
+                  <div className="article-narrative-section">{renderBlocks(introBlocks)}</div>
+                )}
+                {articleSections.map((sec, sIdx) => (
+                  <div
+                    key={sIdx}
+                    id={`story-section-${sIdx}`}
+                    data-story-section-idx={sIdx}
+                    className="article-narrative-section"
+                  >
+                    <h3 className="article-section-heading">
+                      <span className="heading-accent-bar" style={{ background: accentColor }} />
+                      <span>{sec.heading}</span>
+                    </h3>
+                    {sec.blocks && sec.blocks.length > 0
+                      ? renderBlocks(sec.blocks)
+                      : sec.paragraphs.map((p, pIdx) => (
+                          <p key={pIdx} className="narrative-paragraph">
+                            {renderInlineText(p)}
+                          </p>
+                        ))}
+                  </div>
+                ))}
+              </>
+            ) : (
+              reportParagraphs.map((paragraph, pIdx) => (
+                <p key={pIdx} className="narrative-paragraph">
+                  {renderInlineText(paragraph)}
+                </p>
+              ))
+            )}
+
+            </article>
+
+            {fitState.bottomLocation === 'left' && (entitiesCardNode || bottomLineCardNode) && (
+              <div className="story-left-balanced-tail">
+                {entitiesCardNode}
+                {bottomLineCardNode}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* RIGHT SIDEBAR: Core Stack -> Exact-Fit Adaptive Cards */}
+        <aside className="story-article-sidebar">
+          <div
+            className={`story-sidebar-inner-stack ${fitState.done ? 'is-fitted' : ''}`}
+            ref={sidebarStackRef}
+          >
+            {/* Source Provenance & Legal */}
+            <div className="sidebar-section-card provenance-card">
             <h4 className="sidebar-section-title">
               <ShieldCheck size={13.5} style={{ color: '#10b981' }} />
               <span>Source Provenance & Legal</span>
@@ -795,502 +1287,281 @@ export default function StoryObject({
               Synthesized by ESTD under news intelligence principles. Original reporting remains copyright of {story.sourceName}.
             </p>
           </div>
-        </aside>
-      </div>
 
-      {/* 2. FULL-WIDTH MULTI-SOURCE VIDEO PERSPECTIVES RAIL (All 5 videos clearly visible side-by-side as a rail without scrolling!) */}
-      <section className="story-full-video-rail-section">
-        <VideoRail
-          videos={story.videoRail}
-          storyId={story.id}
-          accentColor={accentColor}
-          title="Multi-Source Video Perspectives"
-          subtitle="Explore authentic perspectives: Official Briefing, News Broadcast, Strategic Analysis, Creator Review, and Fan Pulse"
-          onSelectVideo={(vid, idx) => {
-            setModalVideoIndex(idx);
-            setIsModalOpen(true);
-          }}
-        />
-      </section>
+          {/* 5. More & Related Stories */}
+          {(subcategoryStories.length > 0 || relatedCategoryStories.length > 0) && (
+            <div className="story-sidebar-sticky-tail">
+              {subcategoryStories.length > 0 && (
+                <div
+                  className="sidebar-section-card suggestions-highlight-card"
+                  style={{ '--card-accent': accentColor }}
+                >
+                  <h4 className="sidebar-section-title">
+                    <Layers size={15} style={{ color: accentColor }} />
+                    <span>More in {story.subcategory}</span>
+                  </h4>
 
-      {/* 3. FULL-WIDTH GEN-Z EXECUTIVE INTELLIGENCE BENTO DECK (Key Quote on left + 30-Second Briefing on right) */}
-      {(structured.pullQuote?.quote || (structured.tldr && structured.tldr.length > 0)) && (
-        <section className="story-executive-bento-deck">
-          <div
-            className="bento-deck-ambient-glow"
-            style={{ background: `radial-gradient(circle at 25% 40%, ${accentColor}18 0%, transparent 70%)` }}
-          />
-
-          <div className="bento-deck-header">
-            <div className="bento-header-left">
-              <span
-                className="bento-badge"
-                style={{
-                  color: accentColor,
-                  background: `${accentColor}15`,
-                  borderColor: `${accentColor}35`,
-                }}
-              >
-                <Zap size={13} />
-                <span>30-SECOND EXECUTIVE BRIEFING</span>
-              </span>
-              <span className="bento-kicker-meta">High-Impact Key Takeaways & Soundbite</span>
-            </div>
-
-            <div className="bento-header-right">
-              <span className="bento-verified-tag">
-                <ShieldCheck size={13} style={{ color: '#10b981' }} />
-                <span>Verified Intelligence • {story.sourceName}</span>
-              </span>
-            </div>
-          </div>
-
-          <div className={`bento-deck-grid ${structured.pullQuote?.quote ? '' : 'no-quote'}`}>
-            {/* LEFT SIDE: KEY QUOTE COMMAND CARD (Fills the left side space with dramatic Gen-Z aesthetic) */}
-            {structured.pullQuote?.quote && (
-              <div
-                className="bento-key-quote-card"
-                style={{
-                  borderColor: `${accentColor}40`,
-                  background: `linear-gradient(145deg, ${accentColor}12 0%, #10131d 55%, #0b0d14 100%)`,
-                  boxShadow: `0 12px 36px rgba(0,0,0,0.45), inset 0 0 24px ${accentColor}08`,
-                }}
-              >
-                <div className="bento-quote-top-row">
-                  <div className="quote-badge-group">
-                    <Quote size={24} style={{ color: accentColor, opacity: 0.95 }} />
-                    <span
-                      className="quote-badge"
-                      style={{
-                        color: accentColor,
-                        borderColor: `${accentColor}35`,
-                        background: `${accentColor}16`,
-                      }}
-                    >
-                      KEY QUOTE
-                    </span>
+                  <div className="related-stories-container">
+                    {subcategoryStories.map((item) => (
+                      <div
+                        key={item.id}
+                        className="related-story-card"
+                        onClick={() => navigate(`/story/${item.id}`, { state: { story: item } })}
+                      >
+                        <h5>{item.headline}</h5>
+                        <div className="related-story-meta">
+                          <span>{item.sourceName}</span>
+                          <span className="related-video-pill">
+                            <Video size={11} />
+                            {item.videoRail?.length || 5} videos
+                          </span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <button
-                    type="button"
-                    className="quote-copy-btn"
-                    onClick={() =>
-                      handleCopyQuote(
-                        structured.pullQuote.quote,
-                        structured.pullQuote.author || story.sourceName
-                      )
-                    }
-                    title="Copy Quote"
-                    style={{ borderColor: `${accentColor}33`, color: accentColor }}
-                  >
-                    {quoteCopied ? <Check size={12} style={{ color: '#10b981' }} /> : <Share2 size={12} />}
-                    <span>{quoteCopied ? 'Copied!' : 'Copy Quote'}</span>
-                  </button>
                 </div>
+              )}
 
-                <blockquote className="bento-quote-text">
-                  "{structured.pullQuote.quote}"
-                </blockquote>
+              {relatedCategoryStories.length > 0 && (
+                <div
+                  className="sidebar-section-card suggestions-highlight-card"
+                  style={{ '--card-accent': accentColor }}
+                >
+                  <h4 className="sidebar-section-title">
+                    <Sparkles size={15} style={{ color: accentColor }} />
+                    <span>Related {story.category} Stories</span>
+                  </h4>
 
-                <div className="bento-quote-attribution">
-                  <span className="bento-attribution-dash" style={{ background: accentColor }} />
-                  <span className="bento-attribution-author" style={{ color: accentColor }}>
-                    {structured.pullQuote.author || story.sourceName}
+                  <div className="related-stories-container">
+                    {relatedCategoryStories.map((item) => (
+                      <div
+                        key={item.id}
+                        className="related-story-card"
+                        onClick={() => navigate(`/story/${item.id}`, { state: { story: item } })}
+                      >
+                        <h5>{item.headline}</h5>
+                        <div className="related-story-meta">
+                          <span>{item.subcategory}</span>
+                          <span>{item.sourceName}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6 & 7. Related Topics & Entities + The Bottom Line (placed here when article length supports it) */}
+          {fitState.bottomLocation === 'sidebar' && entitiesCardNode}
+          {fitState.bottomLocation === 'sidebar' && bottomLineCardNode}
+
+          {/* 8. Adaptive Card: In This Article (Section Jump + Live Reading Progress) */}
+          {showOutlineCard && (
+            <div className={stickyAnchorId === 'outline' ? 'story-sidebar-bottom-sticky' : ''}>
+              <div
+                className="sidebar-section-card suggestions-highlight-card sidebar-outline-card"
+                style={{ '--card-accent': accentColor }}
+              >
+                <div className="sidebar-outline-header">
+                  <h4 className="sidebar-section-title" style={{ marginBottom: 0 }}>
+                    <List size={14} style={{ color: accentColor }} />
+                    <span>In This Article</span>
+                  </h4>
+                  <span className="sidebar-outline-progress-pill" style={{ color: accentColor }}>
+                    {readProgress}% read
                   </span>
                 </div>
-              </div>
-            )}
-
-            {/* RIGHT SIDE: 30-SECOND BRIEFING / THE BIG PICTURE AT A GLANCE */}
-            {structured.tldr && structured.tldr.length > 0 && (
-              <div className="bento-briefing-column">
-                <div className="bento-briefing-header">
-                  <h3 className="bento-briefing-title">The Big Picture at a Glance</h3>
-                  <span className="bento-briefing-sub">High-Impact Key Takeaways</span>
+                <div className="sidebar-outline-progress-track">
+                  <div
+                    className="sidebar-outline-progress-fill"
+                    style={{ width: `${readProgress}%`, background: accentColor }}
+                  />
                 </div>
-
-                <div className="bento-capsules-grid">
-                  {structured.tldr.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className="bento-capsule-item"
-                      style={{
-                        borderColor: idx === 0 ? `${accentColor}35` : 'rgba(255, 255, 255, 0.08)',
-                        background:
-                          idx === 0
-                            ? `linear-gradient(145deg, ${accentColor}0e 0%, rgba(18, 22, 32, 0.75) 100%)`
-                            : 'rgba(255, 255, 255, 0.035)',
-                      }}
-                    >
-                      <div className="bento-capsule-top">
-                        <span className="bento-capsule-icon">{item.icon}</span>
-                        <span
-                          className="bento-capsule-title"
-                          style={{ color: idx === 0 ? accentColor : '#ffffff' }}
-                        >
-                          {item.title}
-                        </span>
-                      </div>
-                      <p className="bento-capsule-text">{item.text}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* 4. THE COMPLETE GEN-Z EDITORIAL NEWS EXPERIENCE & SIDEBAR */}
-      <div className={`story-editorial-split-layout ${hasSidebar ? 'has-sidebar' : 'full-width-editorial'}`}>
-        <div className="story-editorial-main-content">
-          {/* READER UTILITY & EXPERIENCE TOOLBAR */}
-          <div className="story-reader-toolbar">
-            <div className="reader-toolbar-left">
-              <span className="reader-stat-pill">
-                <Clock size={13} style={{ color: accentColor }} />
-                <span>{structured.readTime || '⚡ 3 min read'}</span>
-              </span>
-              <span className="reader-stat-pill">
-                <FileText size={13} style={{ color: '#94a3b8' }} />
-                <span>{structured.wordCount > 0 ? structured.wordCount : 420} words</span>
-              </span>
-              <span className="reader-stat-pill verified-coverage-pill">
-                <ShieldCheck size={13} style={{ color: '#10b981' }} />
-                <span>Verified by {story.sourceName}</span>
-              </span>
-            </div>
-
-            <div className="reader-toolbar-right">
-              {/* Interactive Font Size Scaler */}
-              <div className="reader-font-scaler" title="Adjust Article Text Size">
-                <Type size={13} style={{ color: '#94a3b8' }} />
-                <button
-                  type="button"
-                  className={`font-size-btn ${fontSize === 'sm' ? 'active' : ''}`}
-                  onClick={() => setFontSize('sm')}
-                  title="Compact Font (15px)"
-                >
-                  S
-                </button>
-                <button
-                  type="button"
-                  className={`font-size-btn ${fontSize === 'md' ? 'active' : ''}`}
-                  onClick={() => setFontSize('md')}
-                  title="Standard Font (17px)"
-                >
-                  M
-                </button>
-                <button
-                  type="button"
-                  className={`font-size-btn ${fontSize === 'lg' ? 'active' : ''}`}
-                  onClick={() => setFontSize('lg')}
-                  title="Comfort Font (19px)"
-                >
-                  L
-                </button>
-              </div>
-
-              {/* Text-to-Speech Audio Briefing */}
-              <button
-                type="button"
-                className={`audio-briefing-toggle-btn ${isSpeaking ? 'speaking' : ''}`}
-                onClick={toggleSpeech}
-                title={isSpeaking ? 'Stop Audio Briefing' : 'Listen to Audio Briefing'}
-                style={{
-                  borderColor: isSpeaking ? accentColor : 'var(--border-subtle)',
-                  background: isSpeaking ? `${accentColor}25` : 'rgba(255,255,255,0.04)',
-                  color: isSpeaking ? accentColor : '#e2e8f0',
-                }}
-              >
-                {isSpeaking ? (
-                  <>
-                    <VolumeX size={14} />
-                    <span className="audio-equalizer-bars">
-                      <span className="eq-bar bar-1" style={{ background: accentColor }} />
-                      <span className="eq-bar bar-2" style={{ background: accentColor }} />
-                      <span className="eq-bar bar-3" style={{ background: accentColor }} />
-                    </span>
-                    <span>Stop Audio</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 size={14} />
-                    <span>Listen Story</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* MAIN ARTICLE JOURNALISTIC BODY */}
-          <article className={`story-article-narrative-flow text-size-${fontSize}`}>
-            {isHydratingFull && (
-              <div style={{ fontSize: 13, color: '#94a3b8', marginBottom: 12 }}>
-                Loading complete article details...
-              </div>
-            )}
-            {hydrationError && (
-              <div style={{ fontSize: 13, color: '#fbbf24', marginBottom: 12 }}>
-                {hydrationError}{' '}
-                <button
-                  type="button"
-                  onClick={() => window.location.reload()}
-                  style={{ color: accentColor, textDecoration: 'underline', background: 'none', border: 'none', cursor: 'pointer' }}
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-            {/* Editorial Lead Paragraph with Drop-Cap */}
-            {structured.leadParagraph && (
-              <div className="article-lead-wrapper">
-                <div className="article-lead-kicker" style={{ color: accentColor }}>
-                  <TrendingUp size={14} />
-                  <span>SPECIAL REPORT & ANALYSIS</span>
-                </div>
-                <div className="article-lead-paragraph">
-                  {/^[A-Za-z0-9]/.test(structured.leadParagraph) ? (
-                    <>
-                      <span className="lead-drop-cap" style={{ color: accentColor, textShadow: `0 0 20px ${accentColor}44` }}>
-                        {structured.leadParagraph.charAt(0)}
-                      </span>
-                      <p className="lead-text">{renderInlineText(structured.leadParagraph.slice(1))}</p>
-                    </>
-                  ) : (
-                    <p className="lead-text">{renderInlineText(structured.leadParagraph)}</p>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Editorial Subsections with Headings, Formatted Lists & Justified Narrative */}
-            {structured.sections && structured.sections.length > 0 ? (
-              structured.sections.map((sec, sIdx) => (
-                <div key={sIdx} className="article-narrative-section">
-                  <h3 className="article-section-heading">
-                    <span className="heading-accent-bar" style={{ background: accentColor }} />
-                    <span>{sec.heading}</span>
-                  </h3>
-                  {sec.blocks && sec.blocks.length > 0
-                    ? sec.blocks.map((block, bIdx) =>
-                        block.type === 'list' ? (
-                          block.ordered ? (
-                            <ol key={bIdx} className="narrative-list narrative-list-ordered">
-                              {block.items.map((item, iIdx) => (
-                                <li key={iIdx} className="narrative-list-item">
-                                  <span
-                                    className="narrative-list-marker"
-                                    style={{
-                                      color: accentColor,
-                                      borderColor: `${accentColor}44`,
-                                      background: `${accentColor}14`,
-                                    }}
-                                  >
-                                    {item.num || iIdx + 1}
-                                  </span>
-                                  <span className="narrative-list-item-text">
-                                    {renderListItemBody(item.text)}
-                                  </span>
-                                </li>
-                              ))}
-                            </ol>
-                          ) : (
-                            <ul key={bIdx} className="narrative-list narrative-list-bulleted">
-                              {block.items.map((item, iIdx) => (
-                                <li key={iIdx} className="narrative-list-item">
-                                  <span
-                                    className="narrative-list-dot"
-                                    style={{ background: accentColor }}
-                                  />
-                                  <span className="narrative-list-item-text">
-                                    {renderListItemBody(item.text)}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                          )
-                        ) : (
-                          <p key={bIdx} className="narrative-paragraph">
-                            {renderInlineText(block.text)}
-                          </p>
-                        )
-                      )
-                    : sec.paragraphs.map((p, pIdx) => (
-                        <p key={pIdx} className="narrative-paragraph">
-                          {renderInlineText(p)}
-                        </p>
-                      ))}
-                </div>
-              ))
-            ) : (
-              remainingParagraphs.map((paragraph, pIdx) => (
-                <p key={pIdx} className="narrative-paragraph">
-                  {renderInlineText(paragraph)}
-                </p>
-              ))
-            )}
-
-            {/* KEY TOPICS & ENTITY HASHTAG CLOUD */}
-            {structured.entities && structured.entities.length > 0 && (
-              <div className="article-entities-cloud">
-                <div className="entities-cloud-label">
-                  <Hash size={14} style={{ color: accentColor }} />
-                  <span>Related Topics & Entities</span>
-                </div>
-                <div className="entities-tag-list">
-                  {structured.entities.map((tag, tIdx) => (
+                <div className="sidebar-outline-list">
+                  {articleSections.slice(0, 6).map((sec, sIdx) => (
                     <button
-                      key={tIdx}
+                      key={sIdx}
                       type="button"
-                      className="entity-tag-pill"
-                      onClick={() => navigate(`/search?q=${encodeURIComponent(tag)}`)}
-                      style={{
-                        '--accent': accentColor,
+                      className={`sidebar-outline-item ${activeSectionIdx === sIdx ? 'active' : ''}`}
+                      onClick={() => {
+                        const target = document.getElementById(`story-section-${sIdx}`);
+                        if (target) {
+                          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }
                       }}
                     >
-                      #{tag}
+                      <span className="sidebar-outline-num">{String(sIdx + 1).padStart(2, '0')}</span>
+                      <span className="sidebar-outline-text">{sec.heading}</span>
                     </button>
                   ))}
                 </div>
               </div>
-            )}
+            </div>
+          )}
 
-            {/* THE BOTTOM LINE (KEY ACTIONABLE TAKEAWAYS) */}
-            {structured.takeaways && structured.takeaways.length > 0 && (
-              <div className="bottom-line-actionable-card">
-                <div className="bottom-line-actionable-header">
-                  <div className="bottom-line-icon-badge">
-                    <CheckCircle2 size={18} style={{ color: '#10b981' }} />
-                  </div>
-                  <div>
-                    <h4 className="bottom-line-card-title">The Bottom Line</h4>
-                    <span className="bottom-line-card-sub">Verified Takeaways & Strategic Summary</span>
-                  </div>
-                </div>
-                <div className="bottom-line-actionable-list">
-                  {structured.takeaways.map((takeaway, tIdx) => (
-                    <div key={tIdx} className="bottom-line-actionable-item">
-                      <span className="actionable-bullet" style={{ background: accentColor }} />
-                      <span className="actionable-text">{takeaway}</span>
+          {/* 9. Adaptive Card: Trending Across ESTD (Exact-fit count) */}
+          {trendingStories.length > 0 && (
+            <div className={stickyAnchorId === 'trending' ? 'story-sidebar-bottom-sticky' : ''}>
+              <div
+                className="sidebar-section-card suggestions-highlight-card"
+                style={{ '--card-accent': accentColor }}
+              >
+                <h4 className="sidebar-section-title">
+                  <TrendingUp size={15} style={{ color: accentColor }} />
+                  <span>Trending Across ESTD</span>
+                </h4>
+
+                <div className="related-stories-container">
+                  {trendingStories.map((item) => (
+                    <div
+                      key={item.id}
+                      className="related-story-card"
+                      onClick={() => navigate(`/story/${item.id}`, { state: { story: item } })}
+                    >
+                      <h5>{item.headline}</h5>
+                      <div className="related-story-meta">
+                        <span>{item.category || item.subcategory}</span>
+                        <span>{item.sourceName}</span>
+                      </div>
                     </div>
                   ))}
                 </div>
               </div>
-            )}
-          </article>
+            </div>
+          )}
 
-          {/* INTERACTIVE ENGAGEMENT DOCK */}
-          <div className="story-engagement-dock">
+          {/* 10. Adaptive Card: Spotlight Quote */}
+          {showSpotlightQuote && (
+            <div className={stickyAnchorId === 'quote' ? 'story-sidebar-bottom-sticky' : ''}>
+              <div
+                className="sidebar-section-card suggestions-highlight-card sidebar-quote-card"
+                style={{ '--card-accent': accentColor }}
+              >
+                <h4 className="sidebar-section-title">
+                  <Quote size={14} style={{ color: accentColor }} />
+                  <span>Key Highlight</span>
+                </h4>
+                <blockquote className="sidebar-spotlight-quote">
+                  &ldquo;{structured.pullQuote.quote}&rdquo;
+                </blockquote>
+                {structured.pullQuote.author && (
+                  <div className="sidebar-spotlight-author">&mdash; {structured.pullQuote.author}</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 11. Adaptive Card (Extra-Lengthy Articles Only): At a Glance 3-Point Brief */}
+          {showTldrCard && (
+            <div className={stickyAnchorId === 'tldr' ? 'story-sidebar-bottom-sticky' : ''}>
+              <div
+                className="sidebar-section-card suggestions-highlight-card sidebar-tldr-card"
+                style={{ '--card-accent': accentColor }}
+              >
+                <h4 className="sidebar-section-title">
+                  <Zap size={14} style={{ color: accentColor }} />
+                  <span>At a Glance</span>
+                </h4>
+                <div className="sidebar-tldr-list">
+                  {structured.tldr.map((item, idx) => (
+                    <div key={idx} className="sidebar-tldr-item">
+                      <span className="sidebar-tldr-title" style={{ color: accentColor }}>
+                        {item.title}
+                      </span>
+                      <p className="sidebar-tldr-text">{item.text}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+          </div>
+        </aside>
+      </div>
+
+      {/* FULL-WIDTH BOTTOM BAND: Engagement Dock */}
+      <div className="story-article-bottom-band">
+        <div
+          className="story-engagement-dock"
+          style={{ '--dock-accent': accentColor }}
+        >
+          <div className="engagement-prompt-group">
+            <div
+              className="engagement-icon-badge"
+              style={{
+                background: `${accentColor}1c`,
+                borderColor: `${accentColor}55`,
+                color: accentColor,
+                boxShadow: `0 0 16px ${accentColor}26`,
+              }}
+            >
+              <Sparkles size={17} />
+            </div>
             <div className="engagement-prompt">
               <span className="prompt-label">Did you find this report informative?</span>
               <span className="prompt-sub">Calibrate the ESTD intelligence recommendation engine</span>
             </div>
+          </div>
 
-            <div className="engagement-actions-row">
-              <button
-                type="button"
-                className={`dock-btn ${hasLiked ? 'liked' : ''}`}
-                onClick={handleToggleLike}
-                disabled={isLiking}
-                style={{
-                  borderColor: hasLiked ? accentColor : 'var(--border-subtle)',
-                  background: hasLiked ? `${accentColor}20` : 'rgba(255,255,255,0.05)',
-                  color: hasLiked ? accentColor : '#ffffff',
-                }}
-              >
-                <Flame size={16} fill={hasLiked ? accentColor : 'none'} />
-                <span>{hasLiked ? 'Verified & Helpful' : 'Helpful Story'} ({likesCount})</span>
-              </button>
+          <div className="engagement-actions-row">
+            <button
+              type="button"
+              className={`dock-btn dock-btn-helpful ${hasLiked ? 'liked' : ''}`}
+              onClick={handleToggleLike}
+              disabled={isLiking}
+              style={{
+                borderColor: hasLiked ? accentColor : `${accentColor}55`,
+                background: hasLiked ? `${accentColor}28` : `${accentColor}12`,
+                color: hasLiked ? '#ffffff' : '#f1f5f9',
+                boxShadow: hasLiked ? `0 0 18px ${accentColor}38` : undefined,
+              }}
+            >
+              <Flame
+                size={15.5}
+                style={{ color: accentColor }}
+                fill={hasLiked ? accentColor : 'none'}
+              />
+              <span>{hasLiked ? 'Verified & Helpful' : 'Helpful Story'} ({likesCount})</span>
+            </button>
 
-              <button type="button" className="dock-btn" onClick={handleShare}>
-                {copied ? <Check size={16} style={{ color: '#10b981' }} /> : <Share2 size={16} />}
-                <span>{copied ? 'Copied Link!' : 'Share Story'}</span>
-              </button>
+            <button
+              type="button"
+              className={`dock-btn dock-btn-share ${copied ? 'copied' : ''}`}
+              onClick={handleShare}
+            >
+              {copied ? (
+                <Check size={15.5} style={{ color: '#34d399' }} />
+              ) : (
+                <Share2 size={15.5} style={{ color: '#34d399' }} />
+              )}
+              <span>{copied ? 'Copied Link!' : 'Share Story'}</span>
+            </button>
 
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => onToggleSave && onToggleSave(story)}
-                style={{
-                  color: isSaved ? '#FFB020' : '#ffffff',
-                  borderColor: isSaved ? '#FFB020' : 'var(--border-subtle)',
-                  background: isSaved ? 'rgba(255, 176, 32, 0.15)' : 'rgba(255,255,255,0.05)',
-                }}
-              >
-                <Bookmark size={16} fill={isSaved ? '#FFB020' : 'none'} />
-                <span>{isSaved ? 'Saved in Library' : 'Save Story'}</span>
-              </button>
+            <button
+              type="button"
+              className={`dock-btn dock-btn-save ${isSaved ? 'saved' : ''}`}
+              onClick={() => onToggleSave && onToggleSave(story)}
+            >
+              <Bookmark
+                size={15.5}
+                style={{ color: isSaved ? '#FFB020' : '#38BDF8' }}
+                fill={isSaved ? '#FFB020' : 'none'}
+              />
+              <span>{isSaved ? 'Saved in Library' : 'Save Story'}</span>
+            </button>
 
-              <button
-                type="button"
-                className="dock-btn back-to-top-btn"
-                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                title="Scroll back to top"
-              >
-                <ArrowUp size={15} />
-                <span>Top</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              className="dock-btn back-to-top-btn"
+              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              title="Scroll back to top"
+            >
+              <ArrowUp size={15} />
+              <span>Top</span>
+            </button>
           </div>
         </div>
-
-        {/* SIDEBAR FOR RELATED & SUBCATEGORY STORIES */}
-        {(subcategoryStories.length > 0 || relatedCategoryStories.length > 0) && (
-          <aside className="story-editorial-sidebar">
-            {subcategoryStories.length > 0 && (
-              <div className="sidebar-section-card">
-                <h4 className="sidebar-section-title">
-                  <Layers size={15} style={{ color: accentColor }} />
-                  <span>More in {story.subcategory}</span>
-                </h4>
-
-                <div className="related-stories-container">
-                  {subcategoryStories.map((item) => (
-                    <div
-                      key={item.id}
-                      className="related-story-card"
-                      onClick={() => navigate(`/story/${item.id}`, { state: { story: item } })}
-                    >
-                      <h5>{item.headline}</h5>
-                      <div className="related-story-meta">
-                        <span>{item.sourceName}</span>
-                        <span className="related-video-pill">
-                          <Video size={11} />
-                          {item.videoRail?.length || 5} videos
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {relatedCategoryStories.length > 0 && (
-              <div className="sidebar-section-card">
-                <h4 className="sidebar-section-title">
-                  <Sparkles size={15} style={{ color: accentColor }} />
-                  <span>Related {story.category} Stories</span>
-                </h4>
-
-                <div className="related-stories-container">
-                  {relatedCategoryStories.map((item) => (
-                    <div
-                      key={item.id}
-                      className="related-story-card"
-                      onClick={() => navigate(`/story/${item.id}`, { state: { story: item } })}
-                    >
-                      <h5>{item.headline}</h5>
-                      <div className="related-story-meta">
-                        <span>{item.subcategory}</span>
-                        <span>{item.sourceName}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </aside>
-        )}
       </div>
 
       {/* Interactive In-Story Video Modal Player */}
@@ -1298,7 +1569,7 @@ export default function StoryObject({
         <VideoModalPlayer
           isOpen={isModalOpen}
           onClose={() => setIsModalOpen(false)}
-          story={story}
+          story={{ ...story, videoRail: videoPerspectives }}
           initialVideoIndex={modalVideoIndex}
           accentColor={accentColor}
           isSaved={isSaved}

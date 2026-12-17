@@ -49,7 +49,7 @@ export default function ImageWithFallback({
   const IconComponent = CATEGORY_ICONS[category] || Newspaper;
 
   const targetWidth = SIZE_WIDTHS[size] || 520;
-  const rawSeed = id || alt || category;
+  const rawSeed = id || src || alt || category;
   const fallbackPhoto = getTopicFallbackImage(category, subcategory, rawSeed);
 
   const primarySrc = optimizeImageUrl(src);
@@ -85,7 +85,7 @@ export default function ImageWithFallback({
     setIsLoaded(false);
   }, [activeSrc]);
 
-  // Fast stall recovery: if an external publisher host hangs > 4s, switch cleanly to fast fallback
+  // Generous stall recovery (15s): only switch locally if host hangs, without permanently blacklisting the publisher URL
   useEffect(() => {
     if (isLoaded || hasError || !activeSrc || attemptedFallback || activeSrc === fallbackSrc) {
       return;
@@ -97,10 +97,9 @@ export default function ImageWithFallback({
         return;
       }
       if (fallbackSrc && activeSrc !== fallbackSrc) {
-        markImageFailed(activeSrc);
         setAttemptedFallback(true);
       }
-    }, 4000);
+    }, 15000);
     return () => clearTimeout(timer);
   }, [activeSrc, isLoaded, hasError, attemptedFallback, fallbackSrc]);
 
